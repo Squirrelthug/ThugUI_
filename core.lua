@@ -284,6 +284,16 @@ ThugUI.defaults = {
                 boss   = "Fonts\\SKURRI.TTF",
             },
         },
+        tracking = {
+            enabled = true,
+            size = 18,
+            edgeSize = 24,
+            offsetY = 4,
+            focus = { on = false, symbol = "class", color = { 1.0, 0.82, 0.0 } },
+            leader = { on = false, edge = true, symbol = "star", color = { 0.3, 0.8, 1.0 } },
+            pet = { on = false, symbol = "none", color = { 0.4, 1.0, 0.4 } },
+            chars = {},
+        },
     },
     
     GearFlags = {

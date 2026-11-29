@@ -10,11 +10,26 @@ local FS = ThugUI.Fullscreen
 local B = {}
 FS.Bags = B
 
-local TABS = { "inventory", "quest", "usable" }
+local TABS = { "inventory", "quest", "usable", "junk", "quick" }
 
 
 B.TABS = TABS
-local TAB_LABELS = { inventory = "Inventory", quest = "Quest", usable = "Usable" }
+local TAB_ICONS = {
+    inventory = { key = "bags", name = "Bags", file = "Interface\\Buttons\\Button-Backpack-Up" },
+    quest = { key = "quest", name = "Quest", atlas = "QuestNormal", file = _G.TEXTURE_ITEM_QUEST_BANG },
+    usable = { key = "usable", name = "Usable", atlas = "bags-icon-consumables" },
+    junk = { key = "junk", name = "Junk", atlas = "bags-icon-junk" },
+    armor = { key = "armor", name = "Armor", atlas = "bags-icon-equipment" },
+    quick = { key = "quick", name = "Quick Access", atlas = FS.QuickAccess.icon.atlas,
+        file = FS.QuickAccess.icon.fallback, text = FS.QuickAccess.icon.text },
+}
+
+local function TabNames()
+    local out = { "inventory", "quest", "usable", "junk" }
+    if FS:LeftPluginActive() then out[#out + 1] = "armor" end
+    if B.items and #(B.items.quick or {}) > 0 then out[#out + 1] = "quick" end
+    return out
+end
 local EMPTY_BAG = "Interface\\Icons\\INV_Misc_Bag_08"
 
 
@@ -54,7 +69,7 @@ function B:GaugeRows()
 end
 
 local function EmptyItems()
-    return { inventory = {}, quest = {}, usable = {}, armor = {}, reagent = {}, ammo = {} }
+    return { inventory = {}, quest = {}, usable = {}, junk = {}, armor = {}, reagent = {}, ammo = {}, quick = {} }
 end
 
 function B:Build(column)
@@ -90,17 +105,8 @@ function B:Build(column)
     self.money = self.frame:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     self.money:SetJustifyH("LEFT")
     self.money:SetWordWrap(false)
-    for _, tab in ipairs(TABS) do
-        local b = CreateFrame("Frame", nil, self.frame)
-        b.label = b:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-        b.label:SetAllPoints(b)
-        b.underline = b:CreateTexture(nil, "OVERLAY")
-        b.underline:SetColorTexture(FS.GOLD[1], FS.GOLD[2], FS.GOLD[3], 1)
-        b.underline:SetPoint("BOTTOMLEFT", b, "BOTTOMLEFT", 0, 0)
-        b.underline:SetPoint("BOTTOMRIGHT", b, "BOTTOMRIGHT", 0, 0)
-        b.underline:SetHeight(2)
-        self.tabs[tab] = b
-    end
+    for _, tab in ipairs(TABS) do self.tabs[tab] = FS.NewIconTab(self.frame, TAB_ICONS[tab]) end
+    self.armorTab = FS.NewIconTab(self.frame, TAB_ICONS.armor)
     
     
     self.spaceRow = CreateFrame("Frame", nil, self.frame)
@@ -191,21 +197,30 @@ function B:Layout(width, height, size, cell)
         return
     end
     local gap = FS.GAP
+    self.width, self.size = width, size
     local small = math.max(size - 4, 8)
     local framed = FS.Framed()
     local SK = FS.SK
-    local titleH = FS.HeaderHeight(size)
     
-    local gridCell = FS:IconSize("iconsGrid", cell)
-    local stripCell = FS:IconSize("iconsStrip", cell)
+    
+    local head, tabFont = FS:HeadFont("bags"), FS:TabFont("bags")
+    self.tabFont = tabFont
+    local titleH = FS.HeaderHeight(size, framed and FS:PanelHead("right") or head)
+    
+    
+    local innerW = framed and (width - 2 * SK.WELL_PAD - SK.SCROLL_W - SK.SCROLL_GAP) or width
+    local most = FS.CellMost(innerW, height, cell)
+    local gridCell = math.min(FS:IconSize("iconsGrid", cell), most)
+    local stripCell = math.min(FS:IconSize("iconsStrip", cell), most)
     self.cellSize = gridCell
     self.stripCell = stripCell
     self.framed = framed
 
-    self.title:SetFont(STANDARD_TEXT_FONT, size + 6)
+    self.title:SetFont(STANDARD_TEXT_FONT, head)
     self.title:ClearAllPoints()
-    if not (framed and FS:TitleOnPlate(self.title, "right", size + 6)) then
+    if not (framed and FS:TitleOnPlate(self.title, "right", head)) then
         self.title:SetPoint("TOPLEFT", self.frame, "TOPLEFT", 0, 0)
+        FS.FitWidth(self.title, width)
     end
     
     
@@ -228,17 +243,12 @@ function B:Layout(width, height, size, cell)
     self.money:SetWidth(math.max(1, math.floor(room - MONEY_GAP)))
     self:UpdateMoney()
 
-    local tabH = FS.TabHeight(size)
+    local tabH = FS.TabHeight(size, tabFont)
     
-    local first, last = FS.PlaceTabGlyphs(self.glyphs, self.frame, width, titleH, tabH, size)
-    local tabW = math.floor((last - first - (#TABS - 1) * gap) / #TABS)
-    for i, tab in ipairs(TABS) do
-        local b = self.tabs[tab]
-        b:ClearAllPoints()
-        b:SetPoint("TOPLEFT", self.frame, "TOPLEFT", first + (i - 1) * (tabW + gap), -titleH)
-        b:SetSize(tabW, tabH)
-        b.label:SetFont(STANDARD_TEXT_FONT, size)
-    end
+    local first, last = FS.PlaceTabGlyphs(self.glyphs, self.frame, width, titleH, tabH, tabFont)
+    self.tabFirst, self.tabLast = first, last
+    for _, b in pairs(self.tabs) do b.y, b.h = titleH, tabH end
+    self.armorTab.y, self.armorTab.h = titleH, tabH
 
     
     
@@ -687,6 +697,7 @@ function B:Collect()
     self.space = { byKey = {} }
     local used = 0
     local total = 0
+    local answered = 0
     for bag = 0, MaxBag() do
         local n = (C_Container and C_Container.GetContainerNumSlots and C_Container.GetContainerNumSlots(bag)) or 0
         total = total + n
@@ -696,7 +707,9 @@ function B:Collect()
             if info then
                 used = used + 1
                 inBag = inBag + 1
-                local place = FS.Classify.Place(info)
+                local guid = FS.QuickAccess:GUID(info)
+                if guid then answered = answered + 1 end
+                local place = FS.QuickAccess.Place(info, guid)
                 local list = self.items[place]
                 list[#list + 1] = info
             end
@@ -705,6 +718,7 @@ function B:Collect()
     end
     self.used = used
     self.total = total
+    FS.QuickAccess:NoteBagsAnswered(answered)
 end
 
 
@@ -717,12 +731,14 @@ local function StripItems(items)
             local rep = item.itemID and byID[item.itemID]
             if rep then
                 rep.stackCount = rep.stackCount + (item.stackCount or 1)
+                rep.stacks[#rep.stacks + 1] = item
             else
                 rep = {}
                 for k, v in pairs(item) do
                     rep[k] = v
                 end
                 rep.stackCount = item.stackCount or 1
+                rep.stacks = { item }
                 if item.itemID then
                     byID[item.itemID] = rep
                 end
@@ -730,8 +746,22 @@ local function StripItems(items)
             end
         end
     end
-    local ranged = GetInventoryItemID and GetInventoryItemID("player", 18)
-    if ranged and #items.ammo == 0 then
+    
+    
+    
+    local C = FS.Character
+    local ranged
+    if C and C.NeedsAmmo then
+        ranged = C.NeedsAmmo()
+    else
+        ranged = GetInventoryItemID and GetInventoryItemID("player", 18)
+    end
+    
+    local ammo = #items.ammo > 0
+    for _, item in ipairs(items.quick or {}) do
+        if FS.Classify.Place(item) == "ammo" then ammo = true end
+    end
+    if ranged and not ammo then
         local texture = GetInventoryItemTexture and GetInventoryItemTexture("player", 0)
         if not texture then
             local ok, _, empty = pcall(GetInventorySlotInfo, "AmmoSlot")
@@ -831,7 +861,7 @@ end
 
 function B:RenderSlots()
     local gap = FS.GAP
-    local small = math.max(FS:Cfg().textSize - 4, 8)
+    local small = math.max(FS:Size("bags", "text") - 4, 8)
     local count = MaxBag() + 1
     local usable, short = FS.EnsurePool(self.slots, count, self.slotBar)
     self.entries.bagslots = {}
@@ -870,15 +900,38 @@ function B:Update()
     if self.gaugeRows and self.gaugeRows ~= self:GaugeRows() and FS.Layout then
         FS:Layout()
     end
+    if FS:LeftPluginActive() then
+        self.tabs.armor = self.armorTab
+    else
+        self.tabs.armor = nil
+        self.armorTab:Hide()
+    end
     local tab = self.activeTab or "inventory"
+    if tab == "quick" and #(self.items.quick or {}) == 0 then
+        tab = "inventory"
+        for _, candidate in ipairs({ "inventory", "quest", "usable", "junk", "armor" }) do
+            if #(self.items[candidate] or {}) > 0 and (candidate ~= "armor" or FS:LeftPluginActive()) then
+                tab = candidate
+                break
+            end
+        end
+        self.activeTab = tab
+        self.scroll.offset = 0
+        if FS:CurrentRegion() == "grid" then FS.focusIndex = 1 end
+    end
     local list = self.items[tab] or {}
     for name, button in pairs(self.tabs) do
         local count = #(self.items[name] or {})
-        button.label:SetText(TAB_LABELS[name] .. " (" .. count .. ")")
-        button.label:SetAlpha(name == tab and 1 or (count == 0 and 0.35 or 0.65))
-        button.underline:SetShown(name == tab)
-        FS.PaintTab(button, name == tab)
+        local enabled = (name ~= "armor" or FS:LeftPluginActive()) and (name ~= "quick" or count > 0)
+        button:SetShown(enabled)
+        button.active = name == tab
+        if enabled then
+            FS.PaintIconTab(button, button.active, count, self.tabFont or 8)
+            button:SetAlpha(button.active and 1 or (count == 0 and 0.35 or 0.65))
+        end
     end
+    local order = TabNames()
+    FS.LayoutIconTabs(order, self.tabs, self.tabFirst or 0, self.tabLast or (self.width or 1), FS.GAP, self.tabFont or 8)
     self.entries.grid = {}
     for i, item in ipairs(list) do
         self.entries.grid[i] = { item = item }
@@ -946,13 +999,14 @@ function B:DescribeSlot(item)
 end
 
 function B:NextTab(delta)
+    local tabs = TabNames()
     local p = 1
-    for i, v in ipairs(TABS) do
+    for i, v in ipairs(tabs) do
         if v == self.activeTab then
             p = i
         end
     end
-    self.activeTab = TABS[((p - 1 + delta) % #TABS) + 1]
+    self.activeTab = tabs[((p - 1 + delta) % #tabs) + 1]
     self.scroll.offset = 0
     
     
@@ -967,11 +1021,15 @@ end
 
 function B:SetTab(name)
     local known
-    for _, v in ipairs(TABS) do
+    for _, v in ipairs(TabNames()) do
         if v == name then
             known = true
         end
     end
+    if name == "armor" and not FS:LeftPluginActive() then
+        return false
+    end
+    if name == "armor" and FS:LeftPluginActive() then known = true end
     if not known or self.activeTab == name then
         return false
     end

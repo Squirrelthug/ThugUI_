@@ -169,12 +169,46 @@ end
 
 
 
+local AMMO_WEAPONS = { [2] = true, [3] = true, [18] = true }
+
+
+
+
+
+function C.NeedsAmmo()
+    local itemID = GetInventoryItemID and GetInventoryItemID("player", 18)
+    if not itemID then
+        return false
+    end
+    C:UpdateSlots()
+    if C.ammoOn == false then
+        return false
+    end
+    local info = _G.C_Item and _G.C_Item.GetItemInfoInstant
+    if type(info) ~= "function" then
+        return true
+    end
+    local ok, _, _, _, _, _, classID, subclassID = pcall(info, itemID)
+    if not ok or classID == nil then
+        return true
+    end
+    return classID == 2 and AMMO_WEAPONS[subclassID] == true
+end
+
+
+
 function C.SlotLabel(slotName)
     if not slotName then
         return "Slot"
     end
     if SLOT_LABELS[slotName] then
         return SLOT_LABELS[slotName]
+    end
+    
+    
+    local ranged = C.byID and C.byID[18]
+    if slotName == "RangedSlot" and ranged and ranged.relic then
+        return _G.RELICSLOT or "Relic"
     end
     local base = (slotName:gsub("Slot$", ""))
     local word, digit = base:match("^(%a+)(%d+)$")
@@ -1059,7 +1093,10 @@ function C:BuildUpkeep()
             end
         end
     end
-    if SlotItemID(18) then
+    
+    
+    
+    if C.NeedsAmmo() then
         local count = GetInventoryItemCount and GetInventoryItemCount("player", 0)
         if SlotItemID(0) and type(count) == "number" and count > 0 then
             Add{
@@ -1164,12 +1201,16 @@ function C:build(column)
     
     
     for _, name in ipairs(names) do
-        local ok, id, empty = pcall(GetInventorySlotInfo, name)
+        local ok, id, empty, checkRelic = pcall(GetInventorySlotInfo, name)
         if ok and id ~= nil then
             local b = FS.NewCell(self.frame)
             b.id = id
             b.slotName = name
             b.emptyTexture = empty
+            
+            
+            
+            b.checkRelic = checkRelic == true or (checkRelic == nil and name == "RangedSlot")
             
             
             
@@ -1197,6 +1238,66 @@ local function ChestRows(room, size)
     return math.max(1, math.min(CHEST_ROWS, fit))
 end
 
+
+
+local function AskGame(fn, ...)
+    if type(fn) ~= "function" then
+        return nil
+    end
+    local ok, value = pcall(fn, ...)
+    if ok and type(value) == "boolean" then
+        return value
+    end
+    return nil
+end
+
+
+
+
+
+
+
+
+
+function C:UpdateSlots()
+    local paper = _G.C_PaperDollInfo
+    local usesAmmo = AskGame(_G.UnitUsesAmmo, "player")
+    local ammoNeeded = AskGame(paper and paper.AmmoNeeded)
+    local rangedShown = AskGame(paper and paper.IsRangedSlotShown)
+    local hasRelic = AskGame(_G.UnitHasRelicSlot, "player")
+    local ammo, ranged = self.byID and self.byID[0], self.byID and self.byID[18]
+    
+    
+    self.ammoOn = usesAmmo ~= false and ammoNeeded ~= false
+    if ammo then
+        ammo.slotOn = self.ammoOn
+    end
+    if ranged then
+        ranged.slotOn = rangedShown ~= false
+        ranged.relic = ranged.checkRelic and hasRelic == true or false
+    end
+    local key = tostring(usesAmmo) .. "/" .. tostring(ammoNeeded) .. "/" .. tostring(rangedShown) .. "/" .. tostring(hasRelic)
+    if self.slotsLogged ~= key then
+        self.slotsLogged = key
+        Log("weapon slots: usesAmmo=%s ammoNeeded=%s rangedShown=%s relic=%s", tostring(usesAmmo),
+            tostring(ammoNeeded), tostring(rangedShown), tostring(hasRelic))
+    end
+end
+
+
+function C:BottomCells()
+    local out = {}
+    for _, id in ipairs(BOTTOM_IDS) do
+        local b = self.byID and self.byID[id]
+        if b and b.slotOn ~= false then
+            out[#out + 1] = b
+        end
+    end
+    return out
+end
+
+local RELIC_TEXTURE = "Interface\\Paperdoll\\UI-PaperDoll-Slot-Relic.blp"
+
 local function Place(b, parent, x, y, size)
     if not b then
         return
@@ -1219,31 +1320,42 @@ function C:Layout(width, height, size, cell)
     
     
     local rowGap = framed and SK.ROW_GAP or ROW_GAP
-    local titleH = FS.HeaderHeight(size)
+    
+    
+    local head, tabFont = FS:HeadFont("character"), FS:TabFont("character")
+    local titleH = FS.HeaderHeight(size, FS.Framed() and FS:PanelHead("left") or head)
     local small = math.max(size - 4, 8)
     
     
-    local chestCell = FS:IconSize("iconsChest", cell)
+    local chestCell = math.min(FS:IconSize("iconsChest", cell),
+        FS.CellMost(framed and (width - 2 * SK.WELL_PAD - SK.SCROLL_W - SK.SCROLL_GAP) or width, height, cell))
     self.chestCell = chestCell
     self.framed = framed
     self.rowGap = rowGap
 
-    self.title:SetFont(STANDARD_TEXT_FONT, size + 6)
+    self.title:SetFont(STANDARD_TEXT_FONT, head)
     self.title:ClearAllPoints()
-    if not (framed and FS:TitleOnPlate(self.title, "left", size + 6)) then
+    if not (framed and FS:TitleOnPlate(self.title, "left", head)) then
         self.title:SetPoint("TOPLEFT", self.frame, "TOPLEFT", 0, 0)
+        FS.FitWidth(self.title, width)
     end
 
     
-    local tabH = FS.TabHeight(size)
-    local first, last = FS.PlaceTabGlyphs(self.glyphs, self.frame, width, titleH, tabH, size)
+    local tabH = FS.TabHeight(size, tabFont)
+    local first, last = FS.PlaceTabGlyphs(self.glyphs, self.frame, width, titleH, tabH, tabFont)
     local tabW = math.floor((last - first - (#TABS - 1) * gap) / #TABS)
     for i, tab in ipairs(TABS) do
         local b = self.tabs[tab]
         b:ClearAllPoints()
         b:SetPoint("TOPLEFT", self.frame, "TOPLEFT", first + (i - 1) * (tabW + gap), -titleH)
         b:SetSize(tabW, tabH)
-        b.label:SetFont(STANDARD_TEXT_FONT, size)
+        
+        local font = tabFont
+        b.label:SetFont(STANDARD_TEXT_FONT, font)
+        while font > 8 and (b.label:GetStringWidth() or 0) > tabW - 12 do
+            font = font - 1
+            b.label:SetFont(STANDARD_TEXT_FONT, font)
+        end
     end
     local top = titleH + tabH + (framed and 6 or 8)
     
@@ -1253,7 +1365,8 @@ function C:Layout(width, height, size, cell)
     
     
     local wp0 = framed and SK.WELL_PAD or 0
-    local below = framed and (4 + 18 + SK.PLATE_H + 6 + chestCell + 2 * wp0) or (gap + size + 8 + chestCell)
+    local chestPlateW, chestPlateH = FS.LabelPlate(size, width)
+    local below = framed and (4 + 18 + chestPlateH + 6 + chestCell + 2 * wp0) or (gap + size + 8 + chestCell)
     local fitH = math.floor((height - top - below) / 9) - rowGap
     local fitW = math.floor(width * 0.35)
     local want = FS:IconSize("iconsDoll", cell)
@@ -1264,7 +1377,8 @@ function C:Layout(width, height, size, cell)
     local rowStep = doll + rowGap
     self.cell = doll
     self.size = size
-    self.rowHeight = size + 8
+    
+    self.rowHeight = FS:RowHeight("character", size + 8, FS.LineNeed(size))
     
     
     local wp = framed and SK.WELL_PAD or 0
@@ -1285,10 +1399,13 @@ function C:Layout(width, height, size, cell)
         Place(self.byID[LEFT_IDS[row] ], self.frame, 0, y, doll)
         Place(self.byID[RIGHT_IDS[row] ], self.frame, width - doll, y, doll)
     end
-    local bottomWidth = 4 * doll + 3 * rowGap
+    
+    self:UpdateSlots()
+    local bottom = self:BottomCells()
+    local bottomWidth = #bottom * doll + math.max(0, #bottom - 1) * rowGap
     local bottomX = math.floor((width - bottomWidth) / 2)
-    for i, id in ipairs(BOTTOM_IDS) do
-        Place(self.byID[id], self.frame, bottomX + (i - 1) * rowStep, -(top + 8 * rowStep), doll)
+    for i, b in ipairs(bottom) do
+        Place(b, self.frame, bottomX + (i - 1) * rowStep, -(top + 8 * rowStep), doll)
     end
 
     
@@ -1297,7 +1414,7 @@ function C:Layout(width, height, size, cell)
     self:LayoutModel(width, top, rowStep, doll)
     local sideWidth = math.max(bottomX - 8, 1)
     local textY = -(top + 8 * rowStep)
-    self.name:SetFont(STANDARD_TEXT_FONT, size + 6)
+    self.name:SetFont(STANDARD_TEXT_FONT, head)
     self.level:SetFont(STANDARD_TEXT_FONT, size)
     self.ilvl:SetFont(STANDARD_TEXT_FONT, size)
     self.name:SetJustifyH("RIGHT")
@@ -1332,19 +1449,20 @@ function C:Layout(width, height, size, cell)
     
     local dividerY = top + 9 * rowStep + 4
     local plateY = dividerY + 18
-    local wellTop = plateY + SK.PLATE_H + 6
+    local wellTop = plateY + chestPlateH + 6
     local chestRows = ChestRows(height - wellTop - 2 * wp, chestCell)
     local wellH = chestRows * chestCell + (chestRows - 1) * gap + 2 * wp
     self.rects = {
         doll = { doll + 12, top, width - 2 * doll - 24, 8 * rowStep - rowGap },
         divider = { 0, dividerY, width, 12 },
-        plate = { 0, plateY, math.min(220, width), SK.PLATE_H },
+        plate = { 0, plateY, chestPlateW, chestPlateH },
         chest = { 0, wellTop, width, wellH },
         list = { 0, top, width, height - top },
     }
     self.chestTop = wellTop + wp
     self.chestX0 = wp
-    self.chestTitle:SetPoint("LEFT", self.frame, "TOPLEFT", 24, -(plateY + SK.PLATE_H / 2))
+    self.chestTitle:SetPoint("LEFT", self.frame, "TOPLEFT", 24, -(plateY + chestPlateH / 2))
+    FS.FitWidth(self.chestTitle, chestPlateW - 48)
     self.noGear:SetFont(STANDARD_TEXT_FONT, small)
     self.noGear:ClearAllPoints()
     self.noGear:SetPoint("TOPLEFT", self.frame, "TOPLEFT", wp + 4, -self.chestTop)
@@ -1556,7 +1674,7 @@ end
 function C:ApplyTab()
     local gear = self.tab == "gear"
     for _, b in ipairs(self.cells) do
-        b:SetShown(gear)
+        b:SetShown(gear and b.slotOn ~= false)
     end
     self.name:SetShown(gear)
     self.level:SetShown(gear)
@@ -1632,37 +1750,45 @@ function C:RefreshGear()
     end
 
     self.entries = {}
+    self:UpdateSlots()
     for _, b in ipairs(self.cells) do
-        local id = b.id
-        local itemID = GetInventoryItemID and GetInventoryItemID("player", id)
-        local texture = GetInventoryItemTexture and GetInventoryItemTexture("player", id)
-        local item = {
-            kind = "equip", slot = id, slotName = b.slotName, itemID = itemID,
-            iconFileID = texture or b.emptyTexture,
-            quality = itemID and GetInventoryItemQuality and GetInventoryItemQuality("player", id),
-            empty = itemID == nil,
-        }
-        if id == 0 and itemID and GetInventoryItemCount then
-            item.countText = GetInventoryItemCount("player", 0)
-        end
-        FS.PaintCell(b, item)
-        
-        b.ilvlText:SetText(itemID and id ~= 0 and SlotItemLevel(id) or "")
         
         
-        local pct = itemID and C.Durability(id)
-        local lowColour = pct and pct < 50 and C.DurabilityColour(pct) or nil
-        if lowColour then
-            b.pip:SetColorTexture(lowColour[1], lowColour[2], lowColour[3], 1)
-            b.pip:Show()
+        
+        if b.slotOn == false then
+            b:Hide()
         else
-            b.pip:Hide()
+            local id = b.id
+            local itemID = GetInventoryItemID and GetInventoryItemID("player", id)
+            local texture = GetInventoryItemTexture and GetInventoryItemTexture("player", id)
+            local item = {
+                kind = "equip", slot = id, slotName = b.slotName, itemID = itemID,
+                iconFileID = texture or (b.relic and RELIC_TEXTURE) or b.emptyTexture,
+                quality = itemID and GetInventoryItemQuality and GetInventoryItemQuality("player", id),
+                empty = itemID == nil,
+            }
+            if id == 0 and itemID and GetInventoryItemCount then
+                item.countText = GetInventoryItemCount("player", 0)
+            end
+            FS.PaintCell(b, item)
+            
+            b.ilvlText:SetText(itemID and id ~= 0 and SlotItemLevel(id) or "")
+            
+            
+            local pct = itemID and C.Durability(id)
+            local lowColour = pct and pct < 50 and C.DurabilityColour(pct) or nil
+            if lowColour then
+                b.pip:SetColorTexture(lowColour[1], lowColour[2], lowColour[3], 1)
+                b.pip:Show()
+            else
+                b.pip:Hide()
+            end
+            
+            
+            
+            self:DressPip(b, lowColour)
+            self.entries[#self.entries + 1] = { item = item, cell = b }
         end
-        
-        
-        
-        self:DressPip(b, lowColour)
-        self.entries[#self.entries + 1] = { item = item, cell = b }
     end
 
     local gear = FS.Bags and FS.Bags.items and FS.Bags.items.armor or {}

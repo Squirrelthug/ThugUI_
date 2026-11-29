@@ -15,7 +15,7 @@ ThugUI:RegisterModule("Fullscreen", FS)
 ThugUI.defaults.Fullscreen = {
     
     
-    character = false, combatClose = true, textSize = 18, skin = true,
+    character = false, bank = true, vendor = true, combatClose = true, textSize = 18, skin = true,
     
     
     
@@ -31,6 +31,15 @@ ThugUI.defaults.Fullscreen = {
     
     
     iconsDoll = 100, iconsChest = 100, iconsGrid = 100, iconsStrip = 100, iconsSlots = 100,
+    
+    
+    
+    
+    
+    
+    
+    
+    iconsAll = 100, rowSize = 100,
 }
 
 local UI = {}
@@ -79,8 +88,12 @@ end
 
 
 
-FS.ICON_MIN, FS.ICON_MAX = 25, 400
-FS.TEXT_MIN, FS.TEXT_MAX = 8, 48
+FS.ICON_MIN, FS.ICON_MAX = 25, 600
+FS.TEXT_MIN, FS.TEXT_MAX = 8, 96
+FS.HEAD_MIN, FS.HEAD_MAX = 8, 96
+FS.TAB_MIN, FS.TAB_MAX = 8, 96
+FS.HINT_MIN, FS.HINT_MAX = 8, 96
+FS.ROW_MIN, FS.ROW_MAX = 50, 300
 FS.SCALE_MIN, FS.SCALE_MAX = 30, 200
 FS.WIN_MIN_W, FS.WIN_MIN_H = 480, 320
 
@@ -88,10 +101,75 @@ FS.WIN_MIN_W, FS.WIN_MIN_H = 480, 320
 
 
 
-function FS:IconSize(key, base)
-    local pct = tonumber(self:Cfg()[key]) or 100
+
+
+
+function FS:IconSize(key, base, followKey)
+    local cfg = self:Cfg()
+    local pct = tonumber(cfg[key])
+    if pct == nil and followKey then
+        pct = tonumber(cfg[followKey])
+    end
+    pct = pct or 100
+    pct = pct * (tonumber(cfg.iconsAll) or 100) / 100
     pct = math.max(FS.ICON_MIN, math.min(FS.ICON_MAX, pct))
     return math.max(8, math.floor(base * pct / 100 + 0.5))
+end
+
+
+
+
+
+local SIZE_KINDS = {
+    text = { master = "textSize", min = "TEXT_MIN", max = "TEXT_MAX" },
+    head = { master = "headSize", min = "HEAD_MIN", max = "HEAD_MAX" },
+    tab = { master = "tabSize", min = "TAB_MIN", max = "TAB_MAX" },
+    hint = { master = "hintSize", min = "HINT_MIN", max = "HINT_MAX" },
+    row = { master = "rowSize", min = "ROW_MIN", max = "ROW_MAX" },
+}
+FS.SIZE_KINDS = SIZE_KINDS
+FS.PARTS = { "character", "info", "bags", "bank", "vendor" }
+
+
+
+
+
+
+function FS:Size(part, what)
+    local kind = SIZE_KINDS[what]
+    if not kind then
+        return nil
+    end
+    local cfg = self:Cfg()
+    local own = type(cfg.parts) == "table" and type(cfg.parts[part]) == "table" and tonumber(cfg.parts[part][what]) or nil
+    local value = own or tonumber(cfg[kind.master])
+    if value == nil then
+        local text = tonumber(cfg.textSize) or 18
+        text = math.max(FS.TEXT_MIN, math.min(FS.TEXT_MAX, text))
+        value = what == "row" and 100 or (what == "head" and text + 6 or text)
+    end
+    return math.max(FS[kind.min], math.min(FS[kind.max], math.floor(value + 0.5)))
+end
+
+
+function FS.LineNeed(size)
+    return math.ceil(size * 1.2) + 2
+end
+
+
+
+
+
+function FS:RowHeight(part, today, need)
+    local scaled = math.floor(today * self:Size(part, "row") / 100 + 0.5)
+    return math.max(scaled, need or 0)
+end
+
+
+
+
+function FS.CellMost(inner, height, cell)
+    return math.min(inner, math.max(cell, math.floor(height * 0.3)))
 end
 
 
@@ -101,19 +179,82 @@ end
 
 
 
-function FS.HeaderHeight(size)
-    if FS.Framed() then
-        return SK.HEADER - SK.INSET
+
+function FS.TitlePlate(head, width)
+    local w = math.max(256, math.ceil(head * 0.62 * 12) + 48)
+    if width then
+        w = math.min(w, width)
     end
-    return size + 12
+    return w, math.max(40, head + 16)
 end
 
 
-function FS.TabHeight(size)
-    if FS.Framed() then
-        return SK.TAB_H
+
+function FS.LabelPlate(font, width)
+    local w = math.max(220, math.ceil(font * 0.62 * 12) + 48)
+    if width then
+        w = math.min(w, width)
     end
-    return size + 10
+    return w, math.max(SK.PLATE_H, font + 10)
+end
+
+
+
+
+
+function FS.FitHead(head, height)
+    local most = FS.Framed() and (height / 4 - 50) or (height / 4 - 6)
+    return math.max(FS.HEAD_MIN, math.min(head, math.max(24, math.floor(most))))
+end
+
+function FS.FitTab(tab, height)
+    local most = FS.Framed() and (height / 8 - 18) or (height / 8 - 10)
+    return math.max(FS.TAB_MIN, math.min(tab, math.max(18, math.floor(most))))
+end
+
+
+
+function FS:HeadFont(part)
+    return FS.FitHead(self:Size(part, "head"), self.columnHeight or math.huge)
+end
+
+function FS:TabFont(part)
+    return FS.FitTab(self:Size(part, "tab"), self.columnHeight or math.huge)
+end
+
+
+
+
+local PANEL_PARTS = { left = { "character", "bank", "vendor" }, info = { "info" }, right = { "bags" } }
+function FS:PanelHead(panel)
+    local head = 0
+    for _, part in ipairs(PANEL_PARTS[panel] or {}) do
+        head = math.max(head, self:HeadFont(part))
+    end
+    return head
+end
+
+
+
+
+
+
+function FS.HeaderHeight(size, head)
+    head = head or size + 6
+    if FS.Framed() then
+        local _, plateH = FS.TitlePlate(head)
+        return math.max(SK.HEADER - SK.INSET, 52 + plateH + 12 - SK.INSET)
+    end
+    return head + 6
+end
+
+
+function FS.TabHeight(size, tab)
+    tab = tab or size
+    if FS.Framed() then
+        return math.max(SK.TAB_H, tab + 18)
+    end
+    return tab + 10
 end
 
 
@@ -150,10 +291,45 @@ function FS:Active()
         and self:Cfg().character
 end
 
+function FS:BankActive()
+    return self.bankOpen and self.Bank and self.Bank.Available and self.Bank:Available() and self:Cfg().bank and true or false
+end
+
+function FS:VendorActive()
+    return self.vendorOpen and self.Vendor and self.Vendor.Available and self.Vendor:Available()
+        and self:Cfg().vendor and true or false
+end
+
+
+
+function FS:LeftPluginActive()
+    return self:VendorActive() or self:BankActive()
+end
+
+function FS:ActiveLeftPlugin()
+    if self:VendorActive() then return self.Vendor end
+    if self:BankActive() then return self.Bank end
+    return nil
+end
+
 local function Log(message, ...)
     if ThugUI.Diagnostics then
         ThugUI.Diagnostics:Log("FULLSCREEN", message, ...)
     end
+end
+
+
+
+
+
+
+function FS.IsBanker(kind)
+    local types = _G.Enum and _G.Enum.PlayerInteractionType
+    if not types or kind == nil then return false end
+    for _, name in ipairs({ "Banker", "CharacterBanker", "AccountBanker" }) do
+        if types[name] ~= nil and types[name] == kind then return true, name end
+    end
+    return false
 end
 
 local function Later(fn)
@@ -165,6 +341,11 @@ local function Later(fn)
 end
 
 local function OpenCondition()
+    
+    
+    if FS.leftPluginClosed then
+        return false
+    end
     local bags = (_G.ContainerFrameCombinedBags and _G.ContainerFrameCombinedBags:IsShown())
         or (_G.ContainerFrame1 and _G.ContainerFrame1:IsShown())
     local paper = _G.CharacterFrame and _G.CharacterFrame:IsShown()
@@ -175,7 +356,34 @@ local function OpenCondition()
     
     
     local targeting = FS.Target and ((FS.Target.holdOpen and FS.Target.active) or FS.Target.castHold)
-    return bags or paper or targeting
+    return bags or paper or targeting or FS:LeftPluginActive()
+end
+
+
+
+
+function FS.WatchAddonAction(owner, frameField, activeField, tokenField, report)
+    local frame = owner[frameField]
+    if not frame then
+        frame = CreateFrame("Frame")
+        owner[frameField] = frame
+        frame:SetScript("OnEvent", function(_, event, addon, func)
+            if owner[activeField] and addon == "ThugUI" then report(event, func) end
+        end)
+    end
+    owner[tokenField] = (owner[tokenField] or 0) + 1
+    local token = owner[tokenField]
+    owner[activeField] = true
+    for _, event in ipairs({ "ADDON_ACTION_BLOCKED", "ADDON_ACTION_FORBIDDEN" }) do
+        pcall(frame.RegisterEvent, frame, event)
+    end
+    if C_Timer and C_Timer.After then C_Timer.After(2, function()
+        if owner[tokenField] == token then
+            owner[activeField] = nil
+            pcall(frame.UnregisterEvent, frame, "ADDON_ACTION_BLOCKED")
+            pcall(frame.UnregisterEvent, frame, "ADDON_ACTION_FORBIDDEN")
+        end
+    end) end
 end
 
 
@@ -323,7 +531,18 @@ function FS.PaintCell(cell, item)
     if FS.Target then
         FS.Target:PaintCastRing(cell, item)
     end
-    cell.icon:SetTexture(item.iconFileID)
+    if item.atlas and cell.icon.SetAtlas then
+        
+        
+        cell.icon:SetAtlas(item.atlas)
+        cell.atlased = true
+    else
+        cell.icon:SetTexture(item.iconFileID)
+        if cell.atlased then
+            cell.icon:SetTexCoord(0.08, 0.92, 0.08, 0.92)
+            cell.atlased = nil
+        end
+    end
     local text = item.countText
     if text == nil and item.stackCount and item.stackCount > 1 then
         text = item.stackCount
@@ -519,7 +738,7 @@ end
 
 
 local function ColumnOf(region)
-    if region == "paperdoll" or region == "armorchest" or region == "stats" or region == "upkeep" then
+    if region == "vendor" or region == "bank" or region == "bankbags" or region == "paperdoll" or region == "armorchest" or region == "stats" or region == "upkeep" then
         return "left"
     end
     if region == "info" then
@@ -531,7 +750,7 @@ end
 
 
 local function SideOf(region)
-    if region == "paperdoll" or region == "armorchest" or region == "stats" or region == "upkeep" then
+    if region == "vendor" or region == "bank" or region == "bankbags" or region == "paperdoll" or region == "armorchest" or region == "stats" or region == "upkeep" then
         return "plugin"
     end
     if region == "info" then
@@ -954,6 +1173,12 @@ function FS:Build()
     end)
 
     self.Character:build(UI.left)
+    if self.Bank then
+        self.Bank:Build(UI.left)
+    end
+    if self.Vendor then
+        self.Vendor:Build(UI.left)
+    end
     self.Bags:Build(UI.right)
     self:Layout()
     return f
@@ -971,7 +1196,9 @@ function FS:Layout()
         return
     end
     self:ApplyGeometry()
-    local size = self:Cfg().textSize
+    
+    local size = self:Size("info", "text")
+    local hint = self:Size("info", "hint")
     local sw, sh = ScreenSize()
     local framed = FS.Framed()
     self.framed = framed
@@ -999,6 +1226,8 @@ function FS:Layout()
         height = sh - 2 * MARGIN
     end
     self.panelInset = inset
+    self.columnHeight = height
+    local infoHead = self:HeadFont("info")
     
     
     
@@ -1024,35 +1253,44 @@ function FS:Layout()
     
     
     
-    local titleH = size + 12
-    local footerH, split, infoHead
+    local titleH = infoHead + 6
+    local footerH, split, infoTop
+    
+    
+    
+    local legendLines = FS.Actions.LEGEND_LINES
     if framed then
-        infoHead = SK.INFO_HEADER - inset
-        local rows = math.ceil(FS.Actions.LEGEND_LINES / 2)
-        footerH = rows * (SK.CHIP_H + FS.GAP)
+        local _, plateH = FS.TitlePlate(infoHead)
+        infoTop = math.max(SK.INFO_HEADER - inset, 10 + plateH + 8 - inset)
+        local perRow = hint <= 24 and 2 or 1
+        local rows = math.ceil(legendLines / perRow)
+        local chipH = math.max(SK.CHIP_H, hint + 14)
+        footerH = math.min(rows * (chipH + FS.GAP), math.floor(height / 2))
+        self.chipH = math.max(1, math.floor(footerH / rows) - FS.GAP)
+        self.chipsPerRow = perRow
         split = SK.SPLIT_GAP
     else
-        infoHead = 0
-        footerH = FS.Actions.LEGEND_LINES * (size + FS.GAP) + 8
+        infoTop = 0
+        footerH = math.min(legendLines * (hint + FS.GAP) + 8, math.floor(height / 2))
         split = 8
     end
     self.footerHeight = footerH
-    self.infoHead = infoHead
+    self.infoHead = infoTop
     self.halfGap = split
     UI.footer:ClearAllPoints()
     UI.footer:SetPoint("BOTTOMLEFT", UI.infoColumn, "BOTTOMLEFT", 0, 0)
     UI.footer:SetSize(centreW, footerH)
     UI.legendWidth = centreW
-    local halfH = math.floor((height - infoHead - footerH - 2 * split) / 2)
+    local halfH = math.floor((height - infoTop - footerH - 2 * split) / 2)
     self.halfHeight = halfH
     self.contentWidth = centreW
     self.titleHeight = titleH
-    local offset = infoHead
+    local offset = infoTop
     for _, name in ipairs({ "bag", "plugin" }) do
         local half = UI.halves[name]
         half.frame:ClearAllPoints()
         half.frame:SetPoint("TOPLEFT", UI.infoColumn, "TOPLEFT", 0, -offset)
-        half.title:SetFont(STANDARD_TEXT_FONT, size + 6)
+        half.title:SetFont(STANDARD_TEXT_FONT, infoHead)
         half.message:SetFont(STANDARD_TEXT_FONT, size)
         offset = offset + halfH + split
     end
@@ -1068,10 +1306,19 @@ function FS:Layout()
 
     
     self:ApplySkin(sw, sh)
-    self.Character:Layout(leftW, height, size, cell)
-    self.Bags:Layout(rightW, height, size, cell)
+    self.Character:Layout(leftW, height, self:Size("character", "text"), cell)
+    if self.Bank then
+        self.Bank:Layout(leftW, height, self:Size("bank", "text"), cell)
+    end
+    if self.Vendor then
+        self.Vendor:Layout(leftW, height, self:Size("vendor", "text"), cell)
+    end
+    self.Bags:Layout(rightW, height, self:Size("bags", "text"), cell)
     
     self.Character:Skin()
+    if self.Bank then
+        self.Bank:Skin()
+    end
     self.Bags:Skin()
     self:UpdatePanels()
     if UI.frame:IsShown() then
@@ -1081,11 +1328,17 @@ end
 
 
 
+function FS:HalfPlateFont()
+    return math.max(self:HeadFont("info") - 8, 12)
+end
+
+
+
 
 
 
 function FS:HalfMetrics(name)
-    local size = self:Cfg().textSize
+    local head = self:HeadFont("info")
     local half = UI.halves and UI.halves[name]
     
     
@@ -1093,9 +1346,10 @@ function FS:HalfMetrics(name)
     if not self.framed then
         return 0, headed and self.titleHeight or 0, self.contentWidth
     end
-    local top = SK.PLATE_H + 4 + SK.WELL_PAD
+    local _, plateH = FS.LabelPlate(self:HalfPlateFont())
+    local top = plateH + 4 + SK.WELL_PAD
     if name == "bag" and headed then
-        top = top + size + 12
+        top = top + head + 6
     end
     local width = self.contentWidth - 2 * SK.WELL_PAD - SK.SCROLL_W - SK.SCROLL_GAP
     return SK.WELL_PAD, top, width
@@ -1120,11 +1374,11 @@ function FS:ApplyHalves()
         half.textX, half.headH, half.textW = x, top, width
         half.scroll:ClearAllPoints()
         half.scroll:SetPoint("TOPLEFT", half.frame, "TOPLEFT", x, -top)
-        half.scroll:SetSize(width, h - top - (self.framed and SK.WELL_PAD or 0))
+        half.scroll:SetSize(width, math.max(1, h - top - (self.framed and SK.WELL_PAD or 0)))
         half.content:SetWidth(width)
         half.title:ClearAllPoints()
         if self.framed and half.name == "bag" then
-            half.title:SetPoint("TOPLEFT", half.frame, "TOPLEFT", x, -(SK.PLATE_H + 4 + SK.WELL_PAD))
+            half.title:SetPoint("TOPLEFT", half.frame, "TOPLEFT", x, -(select(2, FS.LabelPlate(self:HalfPlateFont())) + 4 + SK.WELL_PAD))
             half.title:SetWidth(width)
         else
             half.title:SetPoint("TOPLEFT", half.frame, "TOPLEFT", 0, 0)
@@ -1159,6 +1413,12 @@ function FS:IsSelected(item)
 end
 
 function FS:Focusables(region)
+    if region == "vendor" then
+        return self.Vendor and self.Vendor:Focusables(region) or {}
+    end
+    if region == "bank" or region == "bankbags" then
+        return self.Bank and self.Bank:Focusables(region) or {}
+    end
     if region == "paperdoll" or region == "armorchest" or region == "stats" or region == "upkeep" then
         return self.Character:Focusables(region)
     end
@@ -1175,17 +1435,31 @@ end
 
 
 function FS:Regions()
-    local tab = self.Character.tab
+    local tab = self:VendorActive() and "vendor" or (self:BankActive() and "bank" or self.Character.tab)
     local list = REGION_LISTS[tab]
-    if not list then
+    
+    
+    
+    if not list or tab == "bank" or tab == "vendor" then
         list = {}
-        for _, name in ipairs(self.Character:Regions()) do
-            list[#list + 1] = name
+        if tab == "vendor" then
+            list[#list + 1] = "vendor"
+        elseif tab == "bank" then
+            list[#list + 1] = "bank"
+            if self.Bank and self.Bank:HasBar() then
+                list[#list + 1] = "bankbags"
+            end
+        else
+            for _, name in ipairs(self.Character:Regions()) do
+                list[#list + 1] = name
+            end
         end
         for _, name in ipairs(RIGHT_REGIONS) do
             list[#list + 1] = name
         end
-        REGION_LISTS[tab] = list
+        if tab ~= "bank" and tab ~= "vendor" then
+            REGION_LISTS[tab] = list
+        end
     end
     return list
 end
@@ -1196,6 +1470,14 @@ function FS:RegionAvailable(region)
     
     if region == "stats" or region == "upkeep" then
         return true
+    end
+    
+    
+    if region == "vendor" then
+        return #self:Focusables(region) > 0
+    end
+    if region == "bank" then
+        return #self:Focusables(region) > 0 or not (self.Bank and self.Bank:HasBar())
     end
     
     if region == "info" then
@@ -1226,6 +1508,12 @@ end
 
 
 function FS:RegionState(region)
+    if region == "vendor" then
+        return self.Vendor and self.Vendor.scroll or nil
+    end
+    if region == "bank" then
+        return self.Bank and self.Bank.scroll or nil
+    end
     if region == "armorchest" then
         return self.Character.chestScroll
     end
@@ -1242,6 +1530,12 @@ function FS:RegionState(region)
 end
 
 function FS:Columns(region)
+    if region == "vendor" then
+        return 1
+    end
+    if region == "bank" then
+        return self.Bank and self.Bank.scroll.cols or 1
+    end
     if region == "stats" or region == "upkeep" then
         return 1
     end
@@ -1255,13 +1549,21 @@ function FS:Columns(region)
     if region == "strip" then
         return self.Bags.stripScroll.cols
     end
-    if region == "bagslots" then
+    if region == "bagslots" or region == "bankbags" then
         return math.max(1, #self:Focusables(region))
     end
     return 1
 end
 
 function FS:RenderRegion(region)
+    if region == "vendor" and self.Vendor then
+        self.Vendor:Render()
+        return
+    end
+    if region == "bank" and self.Bank then
+        self.Bank:Render()
+        return
+    end
     if region == "armorchest" then
         self.Character:RenderChest()
     elseif region == "stats" or region == "upkeep" then
@@ -1374,7 +1676,7 @@ function FS:DressPanel(name, panel)
         end
         
         
-        sk.title = PlateText(panel, "CENTER", sk.plateHolder, self:Cfg().textSize + 6)
+        sk.title = PlateText(panel, "CENTER", sk.plateHolder, self:HeadFont("info"))
         sk.title:SetText(COLUMN_TITLE[name])
         panel.skin = sk
     end
@@ -1386,10 +1688,30 @@ function FS:DressPanel(name, panel)
     if sk.bg and panel.w then
         sk.bg:Tile(panel.w, panel.h)
     end
-    FS.StyleTitle(sk.title, self:Cfg().textSize + 6)
+    FS.StyleTitle(sk.title, self:HeadFont("info"))
+    
+    local plateW, plateH = FS.TitlePlate(self:PanelHead(name), panel.w and (panel.w - 2 * (SK.INSET - 6)) or nil)
+    sk.plateHolder:SetSize(plateW, plateH)
+    FS.FitWidth(sk.title, plateW - 24)
     
     
     sk.title:SetShown(name == "info" and sk.plate ~= nil)
+end
+
+
+
+
+
+function FS.FitWidth(fontString, room)
+    local width = fontString:GetStringWidth() or 0
+    if type(width) == "number" and width > room then
+        fontString:SetWordWrap(false)
+        fontString:SetWidth(math.max(1, room))
+        fontString.fitted = true
+    elseif fontString.fitted then
+        fontString:SetWidth(0)
+        fontString.fitted = nil
+    end
 end
 
 
@@ -1404,6 +1726,7 @@ function FS:TitleOnPlate(fontString, panelName, size)
     fontString:SetJustifyH("CENTER")
     fontString:ClearAllPoints()
     fontString:SetPoint("CENTER", sk.plateHolder, "CENTER", 0, 0)
+    FS.FitWidth(fontString, (sk.plateHolder:GetWidth() or 256) - 24)
     return true
 end
 
@@ -1453,13 +1776,14 @@ function FS:ApplyHalfSkin()
         local sk = half.skin
         if sk then
             local w = self.contentWidth or 300
-            local topH = SK.PLATE_H + 4
+            local plateW, plateH = FS.LabelPlate(self:HalfPlateFont(), w)
+            local topH = plateH + 4
             half.wellHolder:ClearAllPoints()
             half.wellHolder:SetPoint("TOPLEFT", half.frame, "TOPLEFT", 0, -topH)
             half.wellHolder:SetPoint("BOTTOMRIGHT", half.frame, "BOTTOMRIGHT", 0, 0)
             half.plateHolder:ClearAllPoints()
             half.plateHolder:SetPoint("TOPLEFT", half.frame, "TOPLEFT", 0, 0)
-            half.plateHolder:SetSize(math.min(220, w), SK.PLATE_H)
+            half.plateHolder:SetSize(plateW, plateH)
             local frameH = half.frame:GetHeight() or 0
             for _, key in ipairs({ "bg", "inset", "plate" }) do
                 if sk[key] then
@@ -1483,12 +1807,11 @@ function FS:ApplyHalfSkin()
                 local scrollH = half.scroll:GetHeight() or 0
                 sk.bar:Anchor(half.frame, w - SK.WELL_PAD - SK.SCROLL_W, -(half.headH or topH), scrollH)
             end
-            local size = self:Cfg().textSize
-            FS.StyleTitle(half.plateText, math.max(size - 2, 12))
+            FS.StyleTitle(half.plateText, self:HalfPlateFont())
             half.plateText:SetJustifyH("LEFT")
             half.plateText:ClearAllPoints()
             half.plateText:SetPoint("LEFT", half.plateHolder, "LEFT", 24, 0)
-            half.plateText:SetWidth(math.min(220, w) - 48)
+            half.plateText:SetWidth(plateW - 48)
             half.plateText:SetShown(framed and sk.plate ~= nil)
         end
     end
@@ -1611,6 +1934,115 @@ end
 
 
 
+local iconMiss = {}
+function FS.NewIconTab(parent, spec)
+    local tab = CreateFrame("Frame", nil, parent)
+    tab.icon = tab:CreateTexture(nil, "OVERLAY")
+    tab.icon:SetPoint("LEFT", tab, "LEFT", 5, 0)
+    tab.name = tab:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    tab.count = tab:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    tab.name:SetJustifyH("LEFT")
+    tab.count:SetJustifyH("RIGHT")
+    tab.spec = spec
+    tab.underline = tab:CreateTexture(nil, "OVERLAY")
+    tab.underline:SetColorTexture(FS.GOLD[1], FS.GOLD[2], FS.GOLD[3], 1)
+    tab.underline:SetPoint("BOTTOMLEFT", tab, "BOTTOMLEFT")
+    tab.underline:SetPoint("BOTTOMRIGHT", tab, "BOTTOMRIGHT")
+    tab.underline:SetHeight(2)
+    return tab
+end
+
+function FS.PaintIconTab(tab, active, count, font)
+    local spec = tab.spec or {}
+    local atlas = spec.atlas
+    local haveAtlas = atlas and C_Texture and C_Texture.GetAtlasInfo and C_Texture.GetAtlasInfo(atlas)
+    local shown = false
+    if haveAtlas then
+        local ok, result = pcall(tab.icon.SetAtlas, tab.icon, atlas, false)
+        shown = ok and result ~= false
+    end
+    if not shown and spec.file then
+        tab.icon:SetTexture(spec.file)
+        shown = tab.icon:GetTexture() ~= nil
+    end
+    if not shown and not iconMiss[spec.key or spec.name] then
+        iconMiss[spec.key or spec.name] = true
+        Log("tab icon missing %s", tostring(spec.key or spec.name))
+    end
+    tab.icon:SetShown(shown)
+    local iconW = shown and (font + 4) or 0
+    tab.icon:SetSize(iconW, iconW)
+    tab.name:SetFont(STANDARD_TEXT_FONT, font)
+    tab.count:SetFont(STANDARD_TEXT_FONT, font)
+    tab.name:SetText(active and (spec.name or "") or (shown and "" or (spec.text or spec.name or "")))
+    tab.count:SetText("(" .. tostring(count or 0) .. ")")
+    tab.name:ClearAllPoints(); tab.count:ClearAllPoints()
+    tab.name:SetPoint("LEFT", tab, "LEFT", 7 + iconW, 0)
+    tab.count:SetPoint("RIGHT", tab, "RIGHT", -5, 0)
+    tab.underline:SetShown(active)
+    FS.PaintTab(tab, active)
+end
+
+
+
+
+function FS.LayoutIconTabs(order, tabs, first, last, gap, font)
+    local available = math.max(1, last - first - (#order - 1) * gap)
+    local active, activeKey
+    for _, key in ipairs(order) do if tabs[key].active then active, activeKey = tabs[key], key end end
+    active, activeKey = active or tabs[order[1] ], activeKey or order[1]
+    local function Need(tab, size)
+        tab.name:SetFont(STANDARD_TEXT_FONT, size)
+        tab.count:SetFont(STANDARD_TEXT_FONT, size)
+        local icon = tab.icon:IsShown() and (size + 4) or 0
+        tab.icon:SetSize(icon, icon)
+        
+        
+        
+        return math.ceil((tab.name:GetStringWidth() or 0) + (tab.count:GetStringWidth() or 0) + icon + 12)
+    end
+    local needs, total = {}, 0
+    local function Measure(size)
+        total = 0
+        for _, key in ipairs(order) do
+            local tab = tabs[key]
+            needs[key] = Need(tab, size)
+            total = total + needs[key]
+        end
+    end
+    Measure(font)
+    while font > 6 and total > available do
+        font = font - 1
+        Measure(font)
+    end
+    
+    
+    
+    local widths, used = {}, 0
+    for i, key in ipairs(order) do
+        local left = available - used
+        local remain = #order - i
+        local width = math.min(needs[key], math.max(1, left - remain))
+        widths[key], used = width, used + width
+    end
+    if used < available then
+        widths[activeKey] = widths[activeKey] + (available - used)
+    end
+    local x = first
+    for _, key in ipairs(order) do
+        local tab = tabs[key]
+        local w = widths[key]
+        tab:ClearAllPoints(); tab:SetPoint("TOPLEFT", tab:GetParent(), "TOPLEFT", x, -tab.y); tab:SetSize(w, tab.h)
+        tab.font = font
+        tab.name:SetFont(STANDARD_TEXT_FONT, font)
+        tab.count:SetFont(STANDARD_TEXT_FONT, font)
+        x = x + w + gap
+    end
+    return font
+end
+
+
+
 
 
 function FS:GlowColumn()
@@ -1715,7 +2147,13 @@ function FS:UpdateHighlight()
     end
     
     if self.Character and self.Character.glyphs then
-        FS.SetTabGlyphsLit(self.Character.glyphs, ColumnOf(region) == "left")
+        FS.SetTabGlyphsLit(self.Character.glyphs, not self:LeftPluginActive() and ColumnOf(region) == "left")
+    end
+    if self.Bank and self.Bank.glyphs then
+        FS.SetTabGlyphsLit(self.Bank.glyphs, self:BankActive() and SideOf(region) == "plugin")
+    end
+    if self.Vendor and self.Vendor.glyphs then
+        FS.SetTabGlyphsLit(self.Vendor.glyphs, self:VendorActive() and SideOf(region) == "plugin")
     end
     if region == "info" then
         local half = UI.halves[self.bottomShown ~= false and self.activeHalf or "bag"]
@@ -1750,7 +2188,10 @@ function FS:UpdateHighlight()
     UI.highlight:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", 2, -2)
     UI.highlight:Show()
     local framed = FS.Framed()
-    local isCell = cell.icon ~= nil
+    
+    
+    
+    local isCell = cell.icon ~= nil and not cell.isListRow
     local glow = UI.highlight.glow
     
     
@@ -1808,9 +2249,17 @@ function FS:UpdateChips(entries)
     UI.chips = UI.chips or {}
     local drawn = false
     if framed then
-        local size = self:Cfg().textSize
+        local size = self:Size("info", "hint")
         local w = (self.contentWidth or 300)
-        local chipW = math.floor((w - FS.GAP) / 2)
+        local perRow = self.chipsPerRow or 2
+        local chipW = perRow == 2 and math.floor((w - FS.GAP) / 2) or w
+        local chipH = self.chipH or SK.CHIP_H
+        
+        
+        local glyphFont = math.max(8, math.min(size, chipH - 14))
+        local labelFont = math.max(size - 2, 10)
+        labelFont = math.max(8, math.min(labelFont, chipH - 14))
+        local labelX = math.max(36, math.ceil(glyphFont * 1.2) + 14)
         for i, e in ipairs(entries) do
             local chip = UI.chips[i]
             if not chip then
@@ -1819,14 +2268,25 @@ function FS:UpdateChips(entries)
             end
             if chip.piece then
                 drawn = true
-                local col, row = (i - 1) % 2, math.floor((i - 1) / 2)
+                local col, row = (i - 1) % perRow, math.floor((i - 1) / perRow)
                 chip.holder:ClearAllPoints()
-                chip.holder:SetPoint("TOPLEFT", UI.footer, "TOPLEFT", col * (chipW + FS.GAP), -row * (SK.CHIP_H + FS.GAP))
-                chip.holder:SetSize(chipW, SK.CHIP_H)
+                chip.holder:SetPoint("TOPLEFT", UI.footer, "TOPLEFT", col * (chipW + FS.GAP), -row * (chipH + FS.GAP))
+                chip.holder:SetSize(chipW, chipH)
                 chip.piece:SetState(e.muted and "cmp_hint_chip_disabled" or (THIN_KEYS[e.key] and "cmp_hint_chip_thin" or "cmp_hint_chip_normal"))
-                chip.glyph:SetFont(STANDARD_TEXT_FONT, size)
+                chip.glyph:SetFont(STANDARD_TEXT_FONT, glyphFont)
                 chip.glyph:SetText(GlyphText(e.key, e.key))
-                chip.label:SetFont(STANDARD_TEXT_FONT, math.max(size - 2, 10))
+                if labelX ~= 36 then
+                    chip.label:ClearAllPoints()
+                    chip.label:SetPoint("LEFT", chip.holder, "LEFT", labelX, 0)
+                    chip.label:SetPoint("RIGHT", chip.holder, "RIGHT", -8, 0)
+                    chip.labelMoved = true
+                elseif chip.labelMoved then
+                    chip.label:ClearAllPoints()
+                    chip.label:SetPoint("LEFT", chip.holder, "LEFT", 36, 0)
+                    chip.label:SetPoint("RIGHT", chip.holder, "RIGHT", -8, 0)
+                    chip.labelMoved = nil
+                end
+                chip.label:SetFont(STANDARD_TEXT_FONT, labelFont)
                 chip.label:SetText(e.label)
                 chip.label:SetTextColor(e.muted and 0.5 or 1, e.muted and 0.5 or 1, e.muted and 0.5 or 1)
                 chip.holder:Show()
@@ -1854,48 +2314,60 @@ function FS:UpdateLegend()
     local entries = FS.Legend()
     self.legend = entries
     local rowWidth = UI.legendWidth or 400
-    local size = self:Cfg().textSize
-    local lineH = size + FS.GAP
-    local x, y = 0, 0
-    for i, e in ipairs(entries) do
-        local chip = UI.legendChips[i]
-        if not chip then
-            chip = UI.footer:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-            chip:SetJustifyH("LEFT")
-            chip:SetJustifyV("TOP")
-            UI.legendChips[i] = chip
-        end
-        local text = GlyphText(e.key, e.key) .. " " .. e.label
-        if e.muted then
-            text = "|cff808080" .. text .. "|r"
-        end
-        chip:SetFont(STANDARD_TEXT_FONT, size)
-        chip:SetWordWrap(false)
-        chip:SetWidth(1000)
-        chip:SetText(text)
-        
-        
-        local w = math.ceil(chip:GetStringWidth()) + 2
-        local tall = false
-        if w > rowWidth then
-            chip:SetWordWrap(true)
-            w = rowWidth
-            tall = true
-        end
-        chip:SetWidth(w)
-        if x > 0 and x + w > rowWidth then
-            x = 0
-            y = y + lineH
-        end
-        chip:ClearAllPoints()
-        chip:SetPoint("TOPLEFT", UI.footer, "TOPLEFT", x, -y)
-        chip:Show()
-        x = x + w + CHIP_SPACING
-        if tall then
+    local size = self:Size("info", "hint")
+    local footerH = self.footerHeight or math.huge
+    
+    local function Place(size)
+        local lineH = size + FS.GAP
+        local x, y = 0, 0
+        for i, e in ipairs(entries) do
+            local chip = UI.legendChips[i]
+            if not chip then
+                chip = UI.footer:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+                chip:SetJustifyH("LEFT")
+                chip:SetJustifyV("TOP")
+                UI.legendChips[i] = chip
+            end
+            local text = GlyphText(e.key, e.key) .. " " .. e.label
+            if e.muted then
+                text = "|cff808080" .. text .. "|r"
+            end
+            chip:SetFont(STANDARD_TEXT_FONT, size)
+            chip:SetWordWrap(false)
+            chip:SetWidth(1000)
+            chip:SetText(text)
             
-            x = rowWidth
-            y = y + math.max(0, (tonumber(chip:GetStringHeight()) or lineH) - lineH)
+            
+            local w = math.ceil(chip:GetStringWidth()) + 2
+            local tall = false
+            if w > rowWidth then
+                chip:SetWordWrap(true)
+                w = rowWidth
+                tall = true
+            end
+            chip:SetWidth(w)
+            if x > 0 and x + w > rowWidth then
+                x = 0
+                y = y + lineH
+            end
+            chip:ClearAllPoints()
+            chip:SetPoint("TOPLEFT", UI.footer, "TOPLEFT", x, -y)
+            chip:Show()
+            x = x + w + CHIP_SPACING
+            if tall then
+                
+                x = rowWidth
+                y = y + math.max(0, (tonumber(chip:GetStringHeight()) or lineH) - lineH)
+            end
         end
+        return y + lineH
+    end
+    
+    
+    local bottom = Place(size)
+    while bottom > footerH and size > 8 do
+        size = size - 1
+        bottom = Place(size)
     end
     for i = #entries + 1, #UI.legendChips do
         UI.legendChips[i]:SetText("")
@@ -1960,8 +2432,13 @@ function FS:Cycle(delta)
     end
     self.colMemory = self.colMemory or {}
     self.colMemory[ColumnOf(here)] = { region = here, index = self.focusIndex or 1 }
+    
+    
     for n = 1, #COLUMN_ORDER - 1 do
-        local column = COLUMN_ORDER[((from - 1 + delta * n) % #COLUMN_ORDER) + 1]
+        local column = COLUMN_ORDER[from + delta * n]
+        if not column then
+            return
+        end
         local regionIndex, focusIndex = self:ColumnLanding(column)
         if regionIndex then
             self.regionIndex = regionIndex
@@ -2127,7 +2604,16 @@ function FS:Handoff(region, i, row)
         end
         return target, NearestIndex(entries, indexes, list[i], (i - 1) % cols + 1)
     end
-    if region == "paperdoll" then
+    if region == "bank" then
+        
+        if row > 0 and myRow == lastRow then
+            return Into("bankbags", "first")
+        end
+    elseif region == "bankbags" then
+        if row < 0 then
+            return Into("bank", "last")
+        end
+    elseif region == "paperdoll" then
         if row > 0 and i >= 17 then
             return Into("armorchest", "first")
         end
@@ -2168,7 +2654,8 @@ function FS:ScrollInfo(row)
         return
     end
     local half = UI.halves[self.bottomShown ~= false and self.activeHalf or "bag"]
-    local step = self:Cfg().textSize + FS.GAP
+    local text = self:Size("info", "text")
+    local step = self:RowHeight("info", text + FS.GAP, text)
     local limit = math.max(0, half.content:GetHeight() - half.scroll:GetHeight())
     local target = (half.scroll:GetVerticalScroll() or 0) + row * step
     half.scroll:SetVerticalScroll(math.max(0, math.min(target, limit)))
@@ -2216,6 +2703,28 @@ function FS:Select()
     if not item or item.kind == "stat" or item.kind == "upkeep" then
         return
     end
+    if item.kind == "vendor" then
+        self.Vendor:Buy(item, item.stackCount or 1)
+        return
+    elseif item.kind == "buyback" then
+        self.Vendor:Buyback(item)
+        return
+    elseif item.kind == "vendorrepair" then
+        self.Vendor:Repair(item)
+        return
+    elseif item.kind == "vendorjunk" then
+        self.Vendor:PromptJunk()
+        return
+    end
+    if item.kind == "bankbuy" and self.Bank then
+        self.Bank:PromptBuy(item)
+        return
+    end
+    
+    if item.kind == "bankbag" and self.Bank then
+        self.Bank:OpenSlot(item)
+        return
+    end
     
     if item.kind == "bagslot" and self.Actions:OpenBagPicker(item) then
         return
@@ -2255,7 +2764,7 @@ function FS:Message(text, side)
     if UI.halves then
         for name, half in pairs(UI.halves) do
             if name == side then
-                half.message:SetFont(STANDARD_TEXT_FONT, self:Cfg().textSize)
+                half.message:SetFont(STANDARD_TEXT_FONT, self:Size("info", "text"))
                 half.message:SetText(text)
                 half.message:Show()
             else
@@ -2315,8 +2824,14 @@ end
 
 
 function FS:Lines(item)
+    if item.kind == "vendor" or item.kind == "buyback" or item.kind == "vendorrepair" or item.kind == "vendorjunk" then
+        return self.Vendor:Describe(item)
+    end
     if item.kind == "bagslot" then
         return self.Bags:DescribeSlot(item)
+    end
+    if item.kind == "bankbag" then
+        return self.Bank:DescribeSlot(item)
     end
     if item.kind == "noammo" then
         return "Ammo", { { leftText = "No ammo in your bags" } }
@@ -2368,17 +2883,22 @@ local HINT_TOP = "Move onto something to see it here"
 
 
 
+
+
 function FS.CompareSlots(item)
-    if not item or item.kind == "bagslot" or item.kind == "noammo" or item.kind == "equip" then
+    if not item or item.kind == "bankbuy" or item.kind == "bagslot" or item.kind == "noammo" or item.kind == "equip"
+        or item.kind == "vendorrepair" or item.kind == "vendorjunk" then
         return nil
     end
-    if not item.bag or not item.slot then
+    if not (C_Item and C_Item.GetItemInfoInstant) then
         return nil
     end
-    if not (C_Container and C_Container.GetContainerItemLink and C_Item and C_Item.GetItemInfoInstant) then
-        return nil
+    local ok, link
+    if item.kind == "vendor" or item.kind == "buyback" then
+        ok, link = true, item.link
+    elseif item.bag and item.slot and C_Container and C_Container.GetContainerItemLink then
+        ok, link = pcall(C_Container.GetContainerItemLink, item.bag, item.slot)
     end
-    local ok, link = pcall(C_Container.GetContainerItemLink, item.bag, item.slot)
     if not ok or not link then
         return nil
     end
@@ -2429,17 +2949,24 @@ end
 
 
 local function StatChanges(item, slot)
-    if not (item and item.bag and item.slot) then
+    if not item then
         return nil
     end
     if not (C_TooltipComparison and C_TooltipComparison.GetItemComparisonDelta) then
         return nil
     end
-    local bagItem = ComparisonItem(function()
-        return ItemLocation:CreateFromBagAndSlot(item.bag, item.slot)
-    end, function()
-        return C_Container.GetContainerItemLink(item.bag, item.slot)
-    end)
+    local bagItem
+    if (item.kind == "vendor" or item.kind == "buyback") and item.link then
+        
+        
+        bagItem = { hyperlink = item.link }
+    elseif item.bag and item.slot then
+        bagItem = ComparisonItem(function()
+            return ItemLocation:CreateFromBagAndSlot(item.bag, item.slot)
+        end, function()
+            return C_Container.GetContainerItemLink(item.bag, item.slot)
+        end)
+    end
     local wornItem = ComparisonItem(function()
         return ItemLocation:CreateFromEquipmentSlot(slot)
     end, function()
@@ -2559,8 +3086,9 @@ end
 
 
 function FS:RenderHalf(half, title, lines, key)
-    local size = self:Cfg().textSize
-    half.title:SetFont(STANDARD_TEXT_FONT, size + 6)
+    local size = self:Size("info", "text")
+    local rowPct = self:Size("info", "row")
+    half.title:SetFont(STANDARD_TEXT_FONT, self:HeadFont("info"))
     half.title:SetText(title)
     if half.name == "bag" then
         local repeats = HeadingRepeats(title, lines)
@@ -2606,7 +3134,9 @@ function FS:RenderHalf(half, title, lines, key)
         if height < 1 then
             height = size
         end
-        y = y + height + FS.GAP
+        
+        
+        y = y + math.max(height, math.floor((height + FS.GAP) * rowPct / 100 + 0.5))
     end
     for i = #lines + 1, #half.lines do
         half.lines[i].left:Hide()
@@ -2620,6 +3150,12 @@ end
 
 
 function FS:SourceLabel(item, region, focused)
+    if item.kind == "vendor" or item.kind == "buyback" or item.kind == "vendorrepair" or item.kind == "vendorjunk" then
+        return "Vendor"
+    end
+    if item.kind == "bank" or item.kind == "bankbuy" then
+        return "Bank"
+    end
     if item.kind == "equip" then
         local C = self.Character
         return "Worn: " .. C.SlotLabel(item.slotName or C.SlotName(item.slot))
@@ -2629,6 +3165,8 @@ function FS:SourceLabel(item, region, focused)
         return "Upkeep"
     elseif item.kind == "bagslot" then
         return "Bag slots"
+    elseif item.kind == "bankbag" then
+        return "Bank bag slots"
     elseif focused and region == "armorchest" then
         return "Armor chest"
     end
@@ -2659,7 +3197,7 @@ function FS:Describe()
         top = self:Focused()
         local selected = self.selected
         if selected then
-            local onBagSide = selected.kind ~= "equip"
+            local onBagSide = selected.kind ~= "equip" and selected.kind ~= "bank"
             
             
             if (onBagSide == (SideOf(region) == "bag")) and (onBagSide or self.Character.tab == "gear") then
@@ -2738,7 +3276,20 @@ end
 
 
 function FS:SettleEmptyGrid()
-    if self:CurrentRegion() ~= "grid" or #self:Focusables("grid") > 0 then
+    local here = self:CurrentRegion()
+    if here == "bank" and #self:Focusables("bank") == 0 then
+        
+        
+        for i, name in ipairs(self:Regions()) do
+            if name == "bankbags" and #self:Focusables(name) > 0 then
+                self.regionIndex = i
+                self.focusIndex = 1
+                return true
+            end
+        end
+        return false
+    end
+    if here ~= "grid" or #self:Focusables("grid") > 0 then
         return false
     end
     for i, name in ipairs(self:Regions()) do
@@ -2756,6 +3307,23 @@ function FS:RestoreFocus(region, key)
         return
     end
     local regions = self:Regions()
+    
+    
+    
+    local present = false
+    for i, name in ipairs(regions) do
+        if name == region then
+            present = true
+            self.regionIndex = i
+        end
+    end
+    if not present then
+        local regionIndex, focusIndex = self:ColumnLanding(ColumnOf(region))
+        if regionIndex then
+            self.regionIndex, self.focusIndex = regionIndex, focusIndex
+        end
+        return
+    end
     local list = self:Focusables(region)
     local index
     if key then
@@ -2774,6 +3342,11 @@ function FS:RestoreFocus(region, key)
         
         
         self.focusIndex = 1
+        return
+    elseif region == "bank" then
+        if not self:SettleEmptyGrid() then
+            self.focusIndex = 1
+        end
         return
     elseif region == "grid" and self:SettleEmptyGrid() then
         
@@ -2830,7 +3403,16 @@ function FS:Refresh()
         end
     end
     self.Bags:Refresh()
-    self.Character:refresh()
+    self.Character.frame:SetShown(not self:LeftPluginActive())
+    if self:VendorActive() then
+        if self.Bank and self.Bank.frame then self.Bank.frame:Hide() end
+        self.Vendor:Refresh()
+    elseif self:BankActive() then
+        if self.Vendor and self.Vendor.frame then self.Vendor.frame:Hide() end
+        self.Bank:Refresh()
+    else
+        self.Character:refresh()
+    end
     self:RestoreFocus(region, focusKey)
     self.Actions:Validate()
     self:Refocus()
@@ -3080,7 +3662,72 @@ function FS:InstallTooltipGuard()
     end
 end
 
+local QUEST_EVENTS = { QUEST_GREETING = true, QUEST_DETAIL = true, QUEST_PROGRESS = true, QUEST_COMPLETE = true }
+
+
+
+
+
+
+
+function FS:QuestUp()
+    if self.questAt then
+        if GetTime() - self.questAt < 0.5 then
+            return true
+        end
+        local dialogue = _G.ThugUI_DialogueFrame
+        if dialogue and dialogue.IsShown and dialogue:IsShown() then
+            return true
+        end
+    end
+    local quest = _G.QuestFrame
+    return quest and quest.IsShown and quest:IsShown() and true or false
+end
+
+
+
+
+function FS:OnQuestWindow(event)
+    self.questAt = GetTime()
+    self.questGen = (self.questGen or 0) + 1
+    if UI.frame and UI.frame:IsShown() then
+        Log("%s: window closed for the quest", event)
+        self.questClosed = true
+        self:Close(false)
+    end
+end
+
+
+
+
+
+function FS:OnQuestFinished()
+    self.questAt = nil
+    if not self.questClosed then
+        return
+    end
+    local gen = self.questGen
+    local function back()
+        if FS.questGen ~= gen or not FS.questClosed then
+            return
+        end
+        if FS:QuestUp() then
+            return
+        end
+        FS.questClosed = nil
+        FS:Evaluate()
+    end
+    if C_Timer and C_Timer.After then
+        C_Timer.After(0.3, back)
+    else
+        back()
+    end
+end
+
 function FS:Open()
+    if self:QuestUp() then
+        return
+    end
     if not self:Active() or self.interacting or not OpenCondition() or (UI.frame and UI.frame:IsShown()) then
         return
     end
@@ -3156,7 +3803,28 @@ function FS:EndSwallow()
     end
 end
 
+
+
+
+
+function FS:EndLeftPlugin(reason)
+    local ended
+    if self.vendorOpen and self.Vendor and self.Vendor.Leave then
+        self.Vendor:Leave(reason)
+        ended = true
+    end
+    if self.bankOpen and self.Bank and self.Bank.Leave then
+        self.Bank:Leave(reason)
+        ended = true
+    end
+    if ended then self.leftPluginClosed = true end
+end
+
 function FS:Close(propagate)
+    
+    
+    
+    self:EndLeftPlugin("window closed")
     if not UI.frame or not UI.frame:IsShown() then
         return
     end
@@ -3265,7 +3933,13 @@ function FS:Shoulder(delta)
             self:FocusChanged()
         end
     elseif SideOf(region) == "plugin" then
-        self.Character:NextTab(delta)
+        if self:VendorActive() then
+            self.Vendor:NextTab(delta)
+        elseif self:BankActive() then
+            self.Bank:NextTab(delta)
+        else
+            self.Character:NextTab(delta)
+        end
     end
 end
 
@@ -3399,6 +4073,17 @@ local function Hook(frame)
     end
     hooked[frame] = true
     pcall(frame.HookScript, frame, "OnShow", function()
+        if frame == _G.BankFrame and FS.leftPluginClosed then
+            return
+        elseif frame == _G.MerchantFrame and FS.leftPluginClosed then
+            return
+        end
+        
+        
+        
+        if frame ~= _G.BankFrame and frame ~= _G.MerchantFrame then
+            FS.leftPluginClosed = nil
+        end
         
         
         FS.openedBy = frame
@@ -3423,6 +4108,9 @@ function FS:OpeningColumn()
     if self.Target and self.Target.active then
         return "right"
     end
+    if self:LeftPluginActive() then
+        return "right"
+    end
     local by = self.openedBy
     if by and (by == _G.ContainerFrameCombinedBags or by == _G.ContainerFrame1) then
         return "right"
@@ -3435,6 +4123,8 @@ function FS:InstallHooks()
     Hook(_G.ContainerFrameCombinedBags)
     Hook(_G.ContainerFrame1)
     Hook(_G.PaperDollFrame)
+    Hook(_G.BankFrame)
+    Hook(_G.MerchantFrame)
     if _G.LootFrame and not self.lootHooked then
         self.lootHooked = true
         pcall(_G.LootFrame.HookScript, _G.LootFrame, "OnShow", function()
@@ -3443,7 +4133,7 @@ function FS:InstallHooks()
     end
     if not self.panelCallback then
         self.panelCallback = function(_, frame)
-            if frame ~= _G.CharacterFrame then
+            if frame ~= _G.CharacterFrame and frame ~= _G.BankFrame and frame ~= _G.MerchantFrame then
                 FS:Close(false)
             end
         end
@@ -3457,8 +4147,10 @@ end
 local function OnEvent(_, event, unit)
     if event == "PLAYER_LOGIN" then
         FS:ArmInput()
+        FS.QuickAccess:OnLogin()
     elseif event == "PLAYER_REGEN_DISABLED" then
         FS.Actions:OnCombatStart()
+        if FS:LeftPluginActive() then FS:Close(false) end
     elseif event == "PLAYER_REGEN_ENABLED" then
         
         FS:ArmInput()
@@ -3473,6 +4165,10 @@ local function OnEvent(_, event, unit)
         FS:ScheduleRefresh()
     elseif event == "PLAYER_MONEY" then
         FS.Bags:UpdateMoney()
+        if FS:VendorActive() then
+            local region, key = FS:CurrentRegion(), ItemKey(FS:Focused())
+            FS.Vendor:Refresh(); FS:RestoreFocus(region, key); FS:Refocus()
+        end
     elseif event == "BAG_UPDATE_COOLDOWN" then
         
         FS:UpdateCooldowns()
@@ -3481,11 +4177,55 @@ local function OnEvent(_, event, unit)
         FS.ClearRefusals()
         FS:ScheduleRefresh()
     elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_SHOW" then
-        FS.interacting = true
-        FS:Close(false)
+        local banker, kind = FS.IsBanker(unit)
+        local merchantType = _G.Enum and _G.Enum.PlayerInteractionType and _G.Enum.PlayerInteractionType.Merchant
+        local merchant = merchantType ~= nil and unit == merchantType
+        local bankOurs = banker and FS:Active() and FS.Bank and FS.Bank:Available()
+            and FS:Cfg().bank and not InCombatLockdown() and not FS.Actions.combatSoon
+        local vendorOurs = merchant and FS:Active() and FS.Vendor and FS.Vendor:Available()
+            and FS:Cfg().vendor and not InCombatLockdown() and not FS.Actions.combatSoon
+        local ours = bankOurs or vendorOurs
+        
+        
+        local interaction = banker and kind or (merchant and "Merchant" or "other")
+        local setting = merchant and FS:Cfg().vendor or FS:Cfg().bank
+        Log("interaction show type=%s %s ours=%s active=%s setting=%s combat=%s soon=%s", tostring(unit), tostring(interaction),
+            tostring(ours and true or false), tostring(FS:Active() and true or false), tostring(setting),
+            tostring(InCombatLockdown()), tostring(FS.Actions.combatSoon))
+        if bankOurs then
+            FS.interacting = false
+            FS.leftPluginClosed = nil
+            FS.bankerType = unit
+            FS.Bank:Open()
+        elseif vendorOurs then
+            FS.interacting = false
+            FS.leftPluginClosed = nil
+            FS.vendorType = unit
+            FS.Vendor:Open()
+        else
+            
+            
+            FS:EndLeftPlugin("another interaction")
+            FS.interacting = true
+            FS:Close(false)
+        end
     elseif event == "PLAYER_INTERACTION_MANAGER_FRAME_HIDE" then
+        
+        
+        if FS.bankOpen and unit == FS.bankerType then
+            FS.Bank:Close()
+        elseif FS.vendorOpen and unit == FS.vendorType then
+            FS.Vendor:Close()
+        end
         FS.interacting = false
+    elseif event == "MERCHANT_CLOSED" then
+        if FS.vendorOpen then FS.Vendor:Close() end
+    elseif QUEST_EVENTS[event] then
+        FS:OnQuestWindow(event)
+    elseif event == "QUEST_FINISHED" then
+        FS:OnQuestFinished()
     elseif event == "PLAYER_DEAD" or event == "PLAYER_LEAVING_WORLD" then
+        FS.questClosed = nil
         FS:Close(false)
     elseif event == "UNIT_ENTERED_VEHICLE" then
         if unit == "player" then
@@ -3498,6 +4238,22 @@ local function OnEvent(_, event, unit)
                 FS:Layout()
             end
         end)
+    elseif event == "PLAYERBANKSLOTS_CHANGED" or event == "PLAYER_ACCOUNT_BANK_TAB_SLOTS_CHANGED"
+        or event == "BANK_TABS_CHANGED" or event == "BAG_CONTAINER_UPDATE" then
+        if FS:BankActive() and UI.frame and UI.frame:IsShown() then
+            
+            
+            local region, key = FS:CurrentRegion(), ItemKey(FS:Focused())
+            FS.Bank:Refresh()
+            FS:RestoreFocus(region, key)
+            FS:Refocus()
+        end
+    elseif event == "MERCHANT_UPDATE" or event == "MERCHANT_FILTER_ITEM_UPDATE"
+        or event == "UPDATE_INVENTORY_DURABILITY" then
+        if FS:VendorActive() and UI.frame and UI.frame:IsShown() then
+            local region, key = FS:CurrentRegion(), ItemKey(FS:Focused())
+            FS.Vendor:Refresh(); FS:RestoreFocus(region, key); FS:Refocus()
+        end
     else
         FS:ScheduleRefresh()
     end
@@ -3516,6 +4272,9 @@ function FS:Initialize()
     local events = {
         "PLAYER_LOGIN", "PLAYER_REGEN_ENABLED", "PLAYER_REGEN_DISABLED", "PLAYER_INTERACTION_MANAGER_FRAME_SHOW",
         "PLAYER_INTERACTION_MANAGER_FRAME_HIDE", "PLAYER_DEAD", "PLAYER_LEAVING_WORLD",
+        "PLAYERBANKSLOTS_CHANGED", "PLAYER_ACCOUNT_BANK_TAB_SLOTS_CHANGED", "BANK_TABS_CHANGED", "BAG_CONTAINER_UPDATE",
+        "MERCHANT_UPDATE", "MERCHANT_FILTER_ITEM_UPDATE", "MERCHANT_CLOSED", "UPDATE_INVENTORY_DURABILITY",
+        "QUEST_GREETING", "QUEST_DETAIL", "QUEST_PROGRESS", "QUEST_COMPLETE", "QUEST_FINISHED",
     }
     for _, event in ipairs(events) do
         ThugUI.SafeRegisterEvent(UI.frame, event)
@@ -3558,7 +4317,7 @@ function FS:Initialize()
             enabled = Shown,
         }
         ThugUI.PadHints:Register{
-            id = "fullscreen-tabs", group = "GAMEPLAY", text = "Tabs (bags, Character)",
+            id = "fullscreen-tabs", group = "GAMEPLAY", text = "Tabs (bags, Character, bank or vendor)",
             keys = function()
                 return ThugUI.PadHints.Glyph("PADLSHOULDER") .. "/" .. ThugUI.PadHints.Glyph("PADRSHOULDER")
             end,
@@ -3566,7 +4325,7 @@ function FS:Initialize()
         }
         
         ThugUI.PadHints:Register{
-            id = "fullscreen-main-action", group = "GAMEPLAY", text = "Item: use, equip or unequip",
+            id = "fullscreen-main-action", group = "GAMEPLAY", text = "Item: use, equip, transfer, sell or buy amount",
             keys = function()
                 return ThugUI.PadHints.Glyph("PAD3")
             end,

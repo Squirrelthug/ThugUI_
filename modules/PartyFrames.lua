@@ -84,6 +84,7 @@ ThugUI.defaults.PartyFrames = {
     selThickness = 2,
     showInCombat = false,      
     spacing = 8, scale = 1, showSelf = true,   
+    diamond = false,           
     
     width = 160, healthHeight = 24, powerHeight = 6, showHealth = true, showPower = true,
     
@@ -992,6 +993,10 @@ function PF:Position()
         h:SetSize(w, mh)
         return
     end
+    if c.shape ~= "bars" and c.diamond == true then
+        self:PlaceDiamond(h, shown, c, cellW, cellH, spacing)
+        return
+    end
     if c.shape ~= "bars" then
         
         
@@ -1030,6 +1035,59 @@ function PF:Position()
     else
         h:SetSize(cellW, y - spacing)
     end
+end
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+PF.DIAMOND = {
+    party1 = { 0, -1 }, party2 = { 1, 0 }, party3 = { 0, 1 }, party4 = { -1, 0 },
+    player = { 0, 0 },
+}
+local SQRT_HALF = math.sqrt(0.5)
+
+
+
+
+
+
+
+function PF.DiamondPitch(c, cellW, cellH, spacing)
+    if c.shape == "circle" and c.showSelf ~= true then
+        local p = (cellW + spacing) * SQRT_HALF
+        return p, p
+    end
+    return cellW + spacing, cellH + spacing
+end
+
+function PF:PlaceDiamond(h, shown, c, cellW, cellH, spacing)
+    local px, py = PF.DiamondPitch(c, cellW, cellH, spacing)
+    
+    local extra = c.showName ~= false and 14 or 0
+    local body = cellH - extra
+    for _, f in ipairs(shown) do
+        local at = PF.DIAMOND[f.unit]
+        if at then
+            local fBody = f.cellH - ((f.look and f.look.shape == "bars") and 0 or extra)
+            local x = cellW / 2 + (at[1] + 1) * px
+            local y = (at[2] + 1) * py + math.max(0, (body - fBody) / 2)
+            f:SetPoint("TOP", h, "TOPLEFT", x, -y)
+        else
+            f:SetPoint("TOPLEFT", h, "TOPLEFT", 0, 0)
+        end
+    end
+    h:SetSize(2 * px + cellW, 2 * py + cellH)
 end
 
 

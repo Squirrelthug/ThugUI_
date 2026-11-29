@@ -310,6 +310,15 @@ function Page:Build(host, panel)
     panel:Group("Grid (square and circle)")
     panel:Note("Lay squares or circles out like an action bar: in rows or columns, so many to each.")
     panel:ActiveIf(function() return Get("shape") ~= "bars" end)
+    panel:Checkbox{
+        label = "Diamond (D-pad order)",
+        tooltip = "Party 1 on top, 2 right, 3 bottom, 4 left, the same places as the D-pad buttons that target "
+            .. "them; you in the middle. Without yourself, circles close up and squares keep the middle empty. "
+            .. "A member who leaves leaves an empty place.",
+        get = function() return Get("diamond") == true end,
+        set = function(v) Set("diamond", v) end,
+    }
+    panel:ActiveIf(function() return Get("shape") ~= "bars" and Get("diamond") ~= true end)
     panel:Dropdown{
         label = "Layout",
         options = {

@@ -822,9 +822,16 @@ end
 
 
 
+
+
+
+
+
+
+
 PL.BLIZZARD = {
-    { action = "OPENRADIAL",         title = "Radial menu",             hidden = true, window = true },
-    { action = "TOGGLEUIFOCUS",      title = "Focus UI",                hidden = true, window = true },
+    { action = "OPENRADIAL",         title = "Radial menu",             hidden = true, window = true, homeOnly = true },
+    { action = "TOGGLEUIFOCUS",      title = "Focus UI",                hidden = true, window = true, homeOnly = true },
     { action = "TARGETFOCUS",        title = "Target focus" },
     { action = "FOCUSTARGET",        title = "Set focus" },
     { action = "ASSISTTARGET",       title = "Assist target" },
@@ -1064,7 +1071,7 @@ local function BlizzardRows(slotId, d)
     local list = PL.KIND_OF[slotId] and PL.CURATED[PL.KIND_OF[slotId] ] or {}
     for _, action in ipairs(list) do
         local b = BLIZZARD_BY_ACTION[action]
-        if b and (not windowsOnly or b.window) and not (d and d.action == action) then
+        if b and not b.homeOnly and (not windowsOnly or b.window) and not (d and d.action == action) then
             rows[#rows + 1] = { text = b.title, value = "blizz:" .. action,
                                 note = b.hidden and HIDDEN_NOTE or nil }
         end
@@ -1083,7 +1090,8 @@ local function BlizzardRows(slotId, d)
         for _, e in pairs(not BAR_SLOT[s.id] and PL.DEFAULTS[s.id] or {}) do
             local b = BLIZZARD_BY_ACTION[e.action]
             local value = "blizz:" .. e.action
-            if b and not have[value] and not (d and d.action == e.action) then
+            
+            if b and not b.homeOnly and not have[value] and not (d and d.action == e.action) then
                 have[value] = true
                 rows[#rows + 1] = { text = b.title, value = value, note = b.hidden and HIDDEN_NOTE or nil }
             end
@@ -1912,6 +1920,10 @@ end
 
 
 local function CarriedBy(action)
+    
+    
+    local b = PL.BLIZZARD_BY_ACTION and PL.BLIZZARD_BY_ACTION[action]
+    if b and b.homeOnly then return nil end
     for _, slot in ipairs(PL.SLOTS) do
         if not IsSharedKeySlot(slot.id) and PL:Get(slot.id) == "blizz:" .. action then return slot.id end
     end

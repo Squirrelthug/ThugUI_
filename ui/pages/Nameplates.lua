@@ -179,6 +179,374 @@ function Page:Build(host, panel)
     
     
     
+    panel:Section("Custom tracking")
+    panel:Note("Markers only you can see. ThugUI never turns nameplates on for you; if a marker cannot show, the reason is in red below.")
+
+    local function Tracking()
+        Cfg().tracking = Cfg().tracking or {}
+        return Cfg().tracking
+    end
+
+    local symbols = {
+        { value = "class", text = "Class icon" },
+        { value = "none", text = "Circle only" },
+        { value = "star", text = "Star" },
+        { value = "circle", text = "Circle" },
+        { value = "diamond", text = "Diamond" },
+        { value = "triangle", text = "Triangle" },
+        { value = "moon", text = "Moon" },
+        { value = "square", text = "Square" },
+        { value = "cross", text = "Cross" },
+        { value = "skull", text = "Skull" },
+    }
+
+    local function RefreshTracking()
+        NP:RefreshTracking()
+        Page:RefreshTracking()
+    end
+
+    
+    Page.trackingSetters = {}
+    Page.trackingEdgeSetters = {}
+    local function Setter(values, fn)
+        table.insert(Page.trackingSetters, { values = values, set = fn })
+        return fn
+    end
+
+    panel:Checkbox{
+        label = "Show tracking markers",
+        get = function()
+            return Tracking().enabled ~= false
+        end,
+        set = Setter({ true }, function(value)
+            Tracking().enabled = value
+            RefreshTracking()
+        end),
+    }
+
+    panel:Slider{
+        label = "Size",
+        min = 10,
+        max = 32,
+        step = 1,
+        format = "%d",
+        get = function()
+            return Tracking().size or 18
+        end,
+        set = Setter({ 20 }, function(value)
+            Tracking().size = value
+            RefreshTracking()
+        end),
+    }
+
+    panel:Slider{
+        label = "Height above name",
+        min = -10,
+        max = 30,
+        step = 1,
+        format = "%d",
+        get = function()
+            return Tracking().offsetY or 4
+        end,
+        set = Setter({ 6 }, function(value)
+            Tracking().offsetY = value
+            RefreshTracking()
+        end),
+    }
+
+    panel:Slider{
+        label = "Edge arrow size",
+        min = 16,
+        max = 40,
+        step = 1,
+        format = "%d",
+        get = function()
+            return Tracking().edgeSize or 24
+        end,
+        set = Setter({ 28 }, function(value)
+            Tracking().edgeSize = value
+            RefreshTracking()
+        end),
+    }
+
+    local function Row(label, key, default)
+        panel:Label(label)
+        panel:Checkbox{
+            label = "Show " .. label:lower(),
+            get = function()
+                local row = Tracking()[key] or default
+                return row.on == true
+            end,
+            set = Setter({ true }, function(value)
+                local row = Tracking()[key] or default
+                Tracking()[key] = row
+                row.on = value
+                RefreshTracking()
+            end),
+        }
+        panel:Dropdown{
+            label = label .. " symbol",
+            options = symbols,
+            get = function()
+                local row = Tracking()[key] or default
+                return row.symbol or default.symbol
+            end,
+            set = Setter({ "skull" }, function(value)
+                local row = Tracking()[key] or default
+                Tracking()[key] = row
+                row.symbol = value
+                RefreshTracking()
+            end),
+        }
+        panel:Color{
+            label = label .. " colour",
+            get = function()
+                local row = Tracking()[key] or default
+                local color = row.color or default.color
+                return color[1], color[2], color[3]
+            end,
+            set = Setter({ .2, .4, .6 }, function(r, g, b)
+                local row = Tracking()[key] or default
+                Tracking()[key] = row
+                row.color = { r, g, b }
+                RefreshTracking()
+            end),
+        }
+        if key == "leader" then
+            local function SetLeaderEdge(value)
+                local row = Tracking()[key] or default
+                Tracking()[key] = row
+                row.edge = value
+                RefreshTracking()
+            end
+            panel:Checkbox{
+                label = "Arrow at the screen edge when off screen",
+                get = function()
+                    local row = Tracking()[key] or default
+                    return row.edge ~= false
+                end,
+                set = Setter({ false }, SetLeaderEdge),
+            }
+            table.insert(Page.trackingEdgeSetters, SetLeaderEdge)
+        end
+    end
+
+    Row("Focus", "focus", { on = false, symbol = "class", color = { 1, .82, 0 } })
+    Row("Party leader", "leader", { on = false, symbol = "star", color = { .3, .8, 1 } })
+    Row("Pet", "pet", { on = false, symbol = "none", color = { .4, 1, .4 } })
+
+    panel:Label("Characters")
+    Page.trackingAddName = nil
+    panel:Dropdown{
+        label = "Party or recent player",
+        options = function()
+            return NP:GetTrackingOptions()
+        end,
+        get = function()
+            return Page.trackingAddName
+        end,
+        set = Setter({ "Picker-Home" }, function(value)
+            Page.trackingAddName = value
+        end),
+    }
+    Page.trackingAddButton = panel:Button{
+        label = "Add",
+        onClick = function()
+            local tracking = Tracking()
+            local name = Page.trackingAddName
+            tracking.chars = tracking.chars or {}
+            if not name then
+                return
+            end
+            for _, row in ipairs(tracking.chars) do
+                if row.name == name then
+                    Page.trackingAddName = nil
+                    Page:RefreshTracking()
+                    return
+                end
+            end
+            table.insert(tracking.chars, {
+                name = name,
+                on = true,
+                edge = true,
+                symbol = "class",
+                color = { 1, 1, 1 },
+            })
+            
+            Page.trackingAddName = nil
+            RefreshTracking()
+        end,
+    }
+
+    
+    
+    
+    Page.trackingRows = {}
+    for index = 1, 10 do
+        local row = {}
+        row.name = panel:Label("")
+        row.enabled = panel:Checkbox{
+            label = "Show",
+            get = function()
+                local entry = Tracking().chars and Tracking().chars[index]
+                return entry and entry.on or false
+            end,
+            set = Setter({ true }, function(value)
+                local entry = Tracking().chars and Tracking().chars[index]
+                if entry then
+                    entry.on = value
+                    RefreshTracking()
+                end
+            end),
+        }
+        row.symbolLabel = panel:Label("Symbol")
+        row.symbol = panel:Dropdown{
+            options = symbols,
+            get = function()
+                local entry = Tracking().chars and Tracking().chars[index]
+                return entry and entry.symbol or "class"
+            end,
+            set = Setter({ "moon" }, function(value)
+                local entry = Tracking().chars and Tracking().chars[index]
+                if entry then
+                    entry.symbol = value
+                    RefreshTracking()
+                end
+            end),
+        }
+        row.colorLabel = panel:Label("Colour")
+        row.color = panel:Color{
+            get = function()
+                local entry = Tracking().chars and Tracking().chars[index]
+                local color = entry and entry.color or { 1, 1, 1 }
+                return color[1], color[2], color[3]
+            end,
+            set = Setter({ .3, .5, .7 }, function(r, g, b)
+                local entry = Tracking().chars and Tracking().chars[index]
+                if entry then
+                    entry.color = { r, g, b }
+                    RefreshTracking()
+                end
+            end),
+        }
+        local function SetCharEdge(value)
+            local entry = Tracking().chars and Tracking().chars[index]
+            if entry then
+                entry.edge = value
+                RefreshTracking()
+            end
+        end
+        row.edge = panel:Checkbox{
+            label = "Arrow at the screen edge when off screen",
+            get = function()
+                local entry = Tracking().chars and Tracking().chars[index]
+                return entry and entry.edge ~= false or false
+            end,
+            set = Setter({ false }, SetCharEdge),
+        }
+        table.insert(Page.trackingEdgeSetters, SetCharEdge)
+        row.remove = panel:Button{
+            label = "Remove",
+            onClick = function()
+                local chars = Tracking().chars
+                if chars and chars[index] then
+                    table.remove(chars, index)
+                    RefreshTracking()
+                end
+            end,
+        }
+        Page.trackingRows[index] = row
+
+        panel:Register({
+            Refresh = function()
+                local entry = Tracking().chars and Tracking().chars[index]
+                local shown = entry ~= nil
+                row.name:SetText(shown and entry.name or "")
+                row.name:SetShown(shown)
+                row.enabled:SetShown(shown)
+                row.symbolLabel:SetShown(shown)
+                row.symbol:SetShown(shown)
+                row.colorLabel:SetShown(shown)
+                row.color:SetShown(shown)
+                row.edge:SetShown(shown)
+                row.remove:SetShown(shown)
+            end,
+        })
+    end
+
+    local function Warning(text, active)
+        local note = panel:Note(text)
+        
+        
+        ThugUI.Theme:Paint(note, "warning")
+        Page.trackingWarnings = Page.trackingWarnings or {}
+        Page.trackingWarnings[text] = note
+        panel:Register({
+            Refresh = function()
+                note:SetShown(active())
+            end,
+        })
+    end
+
+    local function FriendlyCVar()
+        if NP.HasCVar("nameplateShowFriendlyPlayers") then
+            return "nameplateShowFriendlyPlayers"
+        end
+        if NP.HasCVar("nameplateShowFriends") then
+            return "nameplateShowFriends"
+        end
+    end
+
+    local function AnyCharacterEnabled()
+        for _, row in ipairs(Tracking().chars or {}) do
+            if row.on then
+                return true
+            end
+        end
+        return false
+    end
+
+    Warning("Enemy nameplates are off (Options > Nameplates > Enemy Units, or V): an enemy focus will not get a marker.", function()
+        return Tracking().focus and Tracking().focus.on
+            and NP.HasCVar("nameplateShowEnemies")
+            and not NP.GetCVarBool("nameplateShowEnemies")
+    end)
+    Warning("Friendly player nameplates are off (Options > Nameplates > Friendly Player Units, or Shift-V): party leader and character markers will not show.", function()
+        local cvar = FriendlyCVar()
+        return cvar and ((Tracking().focus and Tracking().focus.on)
+            or (Tracking().leader and Tracking().leader.on)
+            or AnyCharacterEnabled()) and not NP.GetCVarBool(cvar)
+    end)
+    Warning("Friendly minion nameplates are off (Options > Nameplates > Minions, under Friendly Player Units): your pet will not get a marker.", function()
+        return Tracking().pet and Tracking().pet.on
+            and NP.HasCVar("nameplateShowFriendlyPlayerMinions")
+            and not NP.GetCVarBool("nameplateShowFriendlyPlayerMinions")
+    end)
+    Warning("Friendly NPC nameplates are off: your focus will not get a marker.", function()
+        return Tracking().focus and Tracking().focus.on
+            and NP:TrackingFocusIsFriendlyNPC()
+            and NP.HasCVar("nameplateShowFriendlyNpcs")
+            and not NP.GetCVarBool("nameplateShowFriendlyNpcs")
+    end)
+
+    local instanceNote = panel:Note("In dungeons and raids Blizzard hides friendly nameplates from addons: friendly markers cannot show here.")
+    ThugUI.Theme:Paint(instanceNote, "warning")
+    panel:Register({
+        Refresh = function()
+            local inInstance, instanceType = IsInInstance()
+            instanceNote:SetShown(inInstance and (instanceType == "party" or instanceType == "raid"))
+        end,
+    })
+
+    local edgeNote = panel:Note("Edge arrows: the party leader and characters in your group, when the game gives their position (open world). Focus, pet and characters not in your group cannot have one: the game gives no position for them, and nameplates vanish off screen.")
+    ThugUI.Theme:Paint(edgeNote, "note")
+
+    Page.trackingPanel = panel
+    Page:RefreshTracking()
+
+    
+    
+    
     panel:Section("Level")
 
     panel:Checkbox{
@@ -380,6 +748,12 @@ function Page:Build(host, panel)
     end
 end
 
+function Page:RefreshTracking()
+    if self.trackingPanel then
+        self.trackingPanel:Refresh()
+    end
+end
+
 ThugUI.Nameplates.Page = Page
 
 ThugUI.Window:RegisterPage{
@@ -391,4 +765,7 @@ ThugUI.Window:RegisterPage{
     summary = "Name-only plates out of combat, class colours, level text.",
     title = "Nameplates",
     build = function(host, panel) Page:Build(host, panel) end,
+    refresh = function()
+        Page:RefreshTracking()
+    end,
 }

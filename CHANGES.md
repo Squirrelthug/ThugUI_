@@ -1,5 +1,34 @@
 # ThugUI
 
+## 3.0.3
+
+- New (Party frames): Diamond (D-pad order), in the Grid group. Circles or
+  squares sit where the D-pad buttons that target them are: party 1 on top,
+  2 right, 3 bottom, 4 left, you in the middle. Without yourself, circles
+  close up; squares keep the middle empty. A member who leaves leaves a gap,
+  so nothing moves in a fight. Off by default, in mouse mode too.
+- New (Nameplates): a Custom tracking tab. Private markers on the nameplates
+  of your focus, the party leader, characters you choose and your pet, and
+  arrows at the screen edge for tracked group members who are off screen.
+- New (Full-screen inventory): a Junk tab for grey items, a Quick Access
+  (star) tab you fill from any item's options, and the bank as its own side
+  with icon tabs, transfer on Square and its bag slots.
+- New (Full-screen inventory): a Vendor window. Buy and sell from ThugUI's
+  window, with bigger prices.
+- New (Full-screen inventory): size settings for each part of the window
+  (General, Character, Info, Bags, Bank, Vendor).
+- New (Full-screen inventory): Disenchant in an item's options, for green,
+  blue and purple weapons and armour, with the cast ring on the item.
+- Changed (Full-screen inventory): using a quest item from the bags closes
+  the window and Blizzard's bags (out of combat), so you can see what it does.
+- Changed (Full-screen inventory): the triggers move one way only, left
+  trigger to the left and right trigger to the right, stopping at the ends.
+- Fixed (Character): the weapon row follows the game: the relic slot shows,
+  ammo only for bows, guns and crossbows, and the ranged slot hides when the
+  game hides it.
+- Changed (Pad layout): Radial menu and Focus UI are offered only on their
+  own button, where the game lets them work.
+
 ## 3.0.2
 
 - Changed (Full-screen inventory): off by default. This update turns it off

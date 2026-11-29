@@ -138,11 +138,24 @@ function Automation:StartSell()
         return
     end
 
+    self:StartSellList(list)
+end
+
+
+
+
+function Automation:StartSellList(list, onComplete)
+    if self.selling or type(list) ~= "table" or #list == 0 then
+        return false
+    end
+
     self.selling = true
     self.sellList = list
     self.sellIndex = 1
+    self.sellOnComplete = onComplete
 
     self:ContinueSell()
+    return true
 end
 
 function Automation:ContinueSell()
@@ -158,10 +171,16 @@ function Automation:ContinueSell()
         
         
         local soldCount = #self.sellList
+        local onComplete = self.sellOnComplete
         self.selling = false
         self.sellList = nil
         self.sellIndex = nil
-        self:OnSellComplete(soldCount)
+        self.sellOnComplete = nil
+        if onComplete then
+            onComplete(soldCount)
+        else
+            self:OnSellComplete(soldCount)
+        end
     else
         
         self.sellIndex = nextIndex
@@ -316,6 +335,7 @@ function Automation:Initialize()
             Automation.selling = false
             Automation.sellList = nil
             Automation.sellIndex = nil
+            Automation.sellOnComplete = nil
         elseif event == "TRADE_SHOW" then
             Automation:OnTradeShow()
         elseif event == "TRADE_CLOSED" then

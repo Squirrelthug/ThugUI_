@@ -101,7 +101,8 @@ local function MaxBag()
 end
 
 local function SideOf(item)
-    return item and item.kind == "equip" and "plugin" or "bag"
+    return item and (item.kind == "equip" or item.kind == "bank" or item.kind == "vendor"
+        or item.kind == "buyback" or item.kind == "vendorrepair" or item.kind == "vendorjunk") and "plugin" or "bag"
 end
 
 
@@ -203,6 +204,18 @@ end
 
 
 function A.MainAction(item)
+    if FS:VendorActive() and item then
+        if item.kind == "vendor" then
+            local multiple = FS.Vendor and FS.Vendor:MaxBuy(item) > 1
+            return { kind = "buyamount", label = multiple and "Buy amount" or "Buy", item = item }
+        elseif IsBagItem(item) then
+            return { kind = "sell", label = "Sell", item = item }
+        end
+        return nil
+    end
+    if FS:BankActive() and item and (item.kind == "bank" or IsBagItem(item)) then
+        return { kind = "transfer", label = item.kind == "bank" and "Take" or "Deposit", item = item }
+    end
     if type(item) ~= "table" then
         return nil
     end
@@ -251,6 +264,9 @@ function A.CanMenu(item)
     if item.kind == "equip" then
         return item.itemID ~= nil
     end
+    if item.kind == "bank" then
+        return item.itemID ~= nil
+    end
     return IsBagItem(item) and item.itemID ~= nil
 end
 
@@ -268,14 +284,28 @@ end
 
 
 
-function A.FreeSlot(exclude)
+
+
+function A.FamilyFits(item, family)
+    if family == nil or family == 0 then
+        return true
+    end
+    local itemFamily = item and A.ItemFamily and A.ItemFamily(item.itemID) or 0
+    return itemFamily ~= 0 and _G.bit and _G.bit.band and _G.bit.band(itemFamily, family) ~= 0 and true or false
+end
+
+
+
+
+function A.FreeSlot(exclude, item)
     local c = _G.C_Container
     if not (c and c.GetContainerNumFreeSlots and c.GetContainerNumSlots and c.GetContainerItemInfo) then
         return nil
     end
     for bag = 0, MaxBag() do
         local ok, free, family = pcall(c.GetContainerNumFreeSlots, bag)
-        if bag ~= exclude and ok and type(free) == "number" and free > 0 and (family == nil or family == 0) then
+        local fits = A.FamilyFits(item, family)
+        if bag ~= exclude and ok and type(free) == "number" and free > 0 and fits then
             for slot = 1, c.GetContainerNumSlots(bag) or 0 do
                 if not c.GetContainerItemInfo(bag, slot) then
                     return bag, slot
@@ -304,6 +334,7 @@ end
 local function ItemsText(count)
     return count == 1 and "1 item" or (count .. " items")
 end
+A.ItemsText = ItemsText
 
 
 
@@ -481,13 +512,21 @@ function A.BagAction(item)
 end
 
 
-function A.LooseBags()
+
+function A.LooseBags(extra)
     local list = {}
     local c = _G.C_Container
     if not (c and c.GetContainerNumSlots) then
         return list
     end
+    local containers = {}
     for bag = 0, MaxBag() do
+        containers[#containers + 1] = bag
+    end
+    for _, bag in ipairs(extra or {}) do
+        containers[#containers + 1] = bag
+    end
+    for _, bag in ipairs(containers) do
         for slot = 1, c.GetContainerNumSlots(bag) or 0 do
             local info = FS.Classify.Read(bag, slot)
             if A.IsBag(info) then
@@ -551,6 +590,12 @@ function A:Wanted()
     if not (frame and frame:IsShown()) then
         return nil
     end
+    if FS:BankActive() then
+        return nil
+    end
+    if FS:VendorActive() then
+        return nil
+    end
     local T = FS.Target
     if T and T.active then
         
@@ -577,7 +622,7 @@ function A:Wanted()
         action = A.MainAction(FS:Focused())
         key = "PAD3"
     end
-    if not action or action.refusal or (action.kind ~= "use" and action.kind ~= "equip") then
+    if not action or action.refusal or (action.kind ~= "use" and action.kind ~= "equip" and action.kind ~= "spell") then
         return nil
     end
     if action.kind == "equip" and EquipMode() == "lua" then
@@ -612,7 +657,25 @@ function A:Sync()
         return
     end
     local a = want.action
-    local ok, err = pcall(self.button.SetAttribute, self.button, "item", a.bag .. " " .. a.slot)
+    local b = self.button
+    local ok, err = pcall(function()
+        if a.kind == "spell" then
+            
+            
+            
+            b:SetAttribute("type", "spell")
+            b:SetAttribute("spell", a.spell)
+            b:SetAttribute("target-bag", a.bag)
+            b:SetAttribute("target-slot", a.slot)
+            b:SetAttribute("item", nil)
+        else
+            b:SetAttribute("type", "item")
+            b:SetAttribute("spell", nil)
+            b:SetAttribute("target-bag", nil)
+            b:SetAttribute("target-slot", nil)
+            b:SetAttribute("item", a.bag .. " " .. a.slot)
+        end
+    end)
     if not ok then
         Log("action attribute refused: %s", tostring(err))
         return
@@ -644,7 +707,8 @@ function A:Sync()
             return
         end
     end
-    self.armed = { bag = a.bag, slot = a.slot, itemID = a.itemID }
+    self.armed = { bag = a.bag, slot = a.slot, itemID = a.itemID, kind = a.kind,
+        dropAfter = a.kind == "use" and A.QuestUse(a.bag, a.slot) or nil }
 end
 
 
@@ -658,7 +722,9 @@ function A.TargetOf(item)
     if type(item) ~= "table" or not item.itemID then
         return nil
     end
-    if item.kind == "equip" then
+    if item.kind == "vendor" or item.kind == "buyback" then
+        return nil
+    elseif item.kind == "equip" then
         if type(item.slot) == "number" then
             return { slot = item.slot }
         end
@@ -873,6 +939,7 @@ end
 
 function A:Disarm(force)
     if not self.boundKey then
+        self.armed = nil
         return
     end
     if Combat() then
@@ -893,8 +960,13 @@ function A:Disarm(force)
     pcall(ClearOverrideBindings, self.owner)
     if self.button then
         pcall(self.button.SetAttribute, self.button, "item", nil)
+        pcall(self.button.SetAttribute, self.button, "spell", nil)
+        pcall(self.button.SetAttribute, self.button, "target-bag", nil)
+        pcall(self.button.SetAttribute, self.button, "target-slot", nil)
+        pcall(self.button.SetAttribute, self.button, "type", "item")
     end
     self.boundKey = nil
+    self.armed = nil
 end
 
 function A:OnCombatStart()
@@ -930,7 +1002,65 @@ function A:OnCombatEnd()
     end
 end
 
+
+
+
+
+function A.QuestUse(bag, slot)
+    local C = FS.Classify
+    if not (C and C.Read and C.Place) then
+        return false
+    end
+    local ok, info = pcall(C.Read, bag, slot)
+    if not ok or type(info) ~= "table" or info.questID ~= nil then
+        return false
+    end
+    local okPlace, place = pcall(C.Place, info)
+    return okPlace and place == "quest"
+end
+
+
+
+
+
+
+function A:DropForQuestUse()
+    if Combat() then
+        return
+    end
+    local frame = FS.UI and FS.UI.frame
+    if not (frame and frame:IsShown()) then
+        return
+    end
+    Log("quest item used: window, bags and character sheet closed")
+    FS:Close(false)
+    if type(_G.CloseAllBags) == "function" then
+        local ok, err = pcall(_G.CloseAllBags)
+        if not ok then Log("CloseAllBags failed: %s", tostring(err)) end
+    end
+    local sheet = _G.CharacterFrame
+    if sheet and sheet.IsShown and sheet:IsShown() and type(_G.HideUIPanel) == "function" then
+        local ok, err = pcall(_G.HideUIPanel, sheet)
+        if not ok then Log("HideUIPanel(CharacterFrame) failed: %s", tostring(err)) end
+    end
+end
+
 function A:AfterClick()
+    
+    
+    
+    local used = self.armed
+    if used and used.dropAfter and C_Timer and C_Timer.After then
+        C_Timer.After(UNBIND_DELAY, function()
+            A:DropForQuestUse()
+        end)
+    end
+    
+    
+    local armed = self.armed
+    if armed and armed.kind == "spell" and FS.Target and FS.Target.NoteCast then
+        FS.Target:NoteCast(armed.bag, armed.slot)
+    end
     
     
     if C_Timer and C_Timer.After then
@@ -1284,6 +1414,11 @@ function A:RunAction(action, item)
         FS:Message(action.refusal, side)
         return false
     end
+    if action.kind == "sell" then
+        return FS.Vendor:Sell(item)
+    elseif action.kind == "buyamount" then
+        return FS.Vendor:PromptAmount(item)
+    end
     if Combat() then
         if action.kind == "use" then
             FS:Message(MSG_SWITCH, side)
@@ -1300,6 +1435,9 @@ function A:RunAction(action, item)
     if busy then
         FS:Message(busy, side)
         return false
+    end
+    if action.kind == "transfer" then
+        return FS.Bank:Transfer(item)
     end
     if action.kind == "unequip" then
         return self:Unequip(action)
@@ -1424,13 +1562,14 @@ function A:RenderPanel()
     local p = self.panel
     local half = FS.UI.halves.plugin
     local ui = self:BuildPanelUI()
-    local size = FS:Cfg().textSize
+    
+    local size, head = FS:Size("info", "text"), FS:HeadFont("info")
     local framed = FS.Framed() and FS.framed
     local x0 = framed and (half.textX or 0) or 0
     local width = framed and (half.textW or 300) or (FS.contentWidth or 300)
     local halfH = FS.halfHeight or 400
-    local titleH = framed and (half.headH or (size + 12)) or (size + 12)
-    half.title:SetFont(STANDARD_TEXT_FONT, size + 6)
+    local titleH = framed and (half.headH or (head + 6)) or (head + 6)
+    half.title:SetFont(STANDARD_TEXT_FONT, head)
     half.title:SetText(p.title)
     FS:SetPlateText(half, PlateName(p))
     half.scroll:Hide()
@@ -1480,6 +1619,8 @@ function A:RenderPanel()
     if framed then
         rowH = 44 + FS.GAP
     end
+    
+    rowH = FS:RowHeight("info", rowH, FS.LineNeed(size + 2) + 6)
     p.rowHeight = rowH
     local visible = math.max(1, math.floor((halfH - y - (framed and FS.SK.WELL_PAD or 0)) / rowH))
     p.scroll.rows = visible
@@ -1681,6 +1822,27 @@ function A:OnPad(button)
     end
     if self.panel.id == "bind" and self.bind then
         self:BindPad(button)
+        return true
+    end
+    if self.panel.id == "vendoramount" then
+        if button == "PADDUP" then
+            FS.Vendor:AdjustAmount(1)
+        elseif button == "PADDDOWN" then
+            FS.Vendor:AdjustAmount(-1)
+        elseif button == "PADDLEFT" then
+            FS.Vendor:AdjustAmount(-self.panel.step)
+        elseif button == "PADDRIGHT" then
+            FS.Vendor:AdjustAmount(self.panel.step)
+        elseif button == "PAD1" then
+            self:PanelRun()
+        elseif button == "PAD2" then
+            self:PanelBack()
+        end
+        return true
+    end
+    if self.panel.id == "split" and button == "PAD3" and FS:BankActive() then
+        local row = self.panel.rows[1]
+        self:RunSplit(row and row.amount or 1, true)
         return true
     end
     if button == "PADDUP" then
@@ -2080,11 +2242,176 @@ function A.LinkToChat(link)
     return nil
 end
 
+local function AddQuickRows(rows, item)
+    for _, quick in ipairs(FS.QuickAccess:Rows(item)) do
+        local action = quick.action
+        rows[#rows + 1] = {
+            id = quick.key, label = quick.text,
+            run = function() A:RunQuick(action) end,
+        }
+    end
+end
+
+function A:RunQuick(action)
+    local info = self:Recheck()
+    if not info or info == true then return end
+    local item = self.menu.item
+    local target = self.menu.target
+    info.bag, info.slot = target.bag, target.slot
+    info.kind, info.bankType, info.name, info.stacks = item.kind, item.bankType, item.name, item.stacks
+    FS.QuickAccess:Act(action, info)
+end
+
+
+
+
+
+
+
+
+
+
+
+
+
+local DISENCHANT = 13262
+local WEAPON_CLASS, ARMOR_CLASS = 2, 4
+
+local DE_QUALITY_MIN, DE_QUALITY_MAX = 2, 4
+
+local function KnowsSpell(id)
+    local book = _G.C_SpellBook
+    if book and book.IsSpellKnown then
+        local ok, known = pcall(book.IsSpellKnown, id)
+        return ok and known == true
+    end
+    if type(_G.IsPlayerSpell) == "function" then
+        local ok, known = pcall(_G.IsPlayerSpell, id)
+        return ok and known == true
+    end
+    return false
+end
+
+local function SpellName(id)
+    local s = _G.C_Spell
+    if not (s and s.GetSpellName) then
+        return nil
+    end
+    local ok, name = pcall(s.GetSpellName, id)
+    return ok and type(name) == "string" and name ~= "" and name or nil
+end
+
+
+
+
+
+
+function A.DisenchantRow(item, target)
+    if not (target and target.bag and item and item.itemID) then
+        return nil
+    end
+    local known = KnowsSpell(DISENCHANT)
+    local name = known and SpellName(DISENCHANT)
+    if A.deLogged ~= tostring(known) .. tostring(name) then
+        A.deLogged = tostring(known) .. tostring(name)
+        Log("disenchant %d: known=%s name=%s", DISENCHANT, tostring(known), tostring(name))
+    end
+    if not name then
+        return nil
+    end
+    local okInfo, info = pcall(C_Container.GetContainerItemInfo, target.bag, target.slot)
+    if not (okInfo and type(info) == "table") then
+        return nil
+    end
+    local quality = info.quality
+    if type(quality) ~= "number" or quality < DE_QUALITY_MIN or quality > DE_QUALITY_MAX then
+        return nil
+    end
+    local classID
+    if C_Item and C_Item.GetItemInfoInstant then
+        local okClass, _, _, _, _, _, class = pcall(C_Item.GetItemInfoInstant, item.itemID)
+        classID = okClass and class or nil
+    end
+    if classID ~= WEAPON_CLASS and classID ~= ARMOR_CLASS then
+        return nil
+    end
+    local never = _G.ITEM_DISENCHANT_NOT_DISENCHANTABLE
+    local tip = _G.C_TooltipInfo
+    if never and tip and tip.GetBagItem then
+        local okTip, data = pcall(tip.GetBagItem, target.bag, target.slot)
+        for _, line in ipairs(okTip and type(data) == "table" and type(data.lines) == "table" and data.lines or {}) do
+            if type(line) == "table" and Readable(line) and line.leftText == never then
+                return nil
+            end
+        end
+    end
+    local action = { kind = "spell", spell = DISENCHANT, label = name, bag = target.bag, slot = target.slot, itemID = item.itemID }
+    return {
+        id = "disenchant", label = name, secure = true, action = action, legend = name,
+        
+        
+        run = function()
+            Log("disenchant press not passed to the secure button %s %s", tostring(target.bag), tostring(target.slot))
+            FS:Message(Combat() and MSG_NOT_NOW or MSG_REFUSED, "bag")
+        end,
+    }
+end
+
 function A:MenuRows()
     local m = self.menu
     local t = m.target
     local item = m.item
     local rows = {}
+    if FS:VendorActive() then
+        
+        
+        rows[#rows + 1] = { id = "sell", label = "Sell", run = function() FS.Vendor:Sell(item, true) end }
+        local info = t.bag and C_Container.GetContainerItemInfo(t.bag, t.slot)
+        if info and (info.stackCount or 0) > 1 and not info.isLocked then
+            rows[#rows + 1] = { id = "split", label = G("CONTEXT_ACTION_LABEL_SPLIT_ITEM_STACK", "Split Stack"),
+                run = function() A:PromptSplit() end }
+        end
+        AddQuickRows(rows, item)
+        if type(t.link) == "string" then
+            rows[#rows + 1] = { id = "link", label = "Link to chat", run = function() A:RunLink() end }
+        end
+        if t.bag and FS.CompareSlots(item) then
+            rows[#rows + 1] = { id = "compare", label = "Compare", run = function() A:RunCompare() end }
+        end
+        rows[#rows + 1] = { id = "destroy", label = G("CONTEXT_ACTION_LABEL_DESTROY_ITEM", "Destroy"), color = "red",
+            run = function() A:PromptDestroy() end }
+        return rows
+    end
+    if FS:BankActive() then
+        if item.kind == "bank" then
+            rows[#rows + 1] = { id = "take", label = "Take", run = function() A:RunMenuMain({ kind = "transfer", label = "Take" }) end }
+        else
+            rows[#rows + 1] = { id = "deposit", label = "Deposit", run = function() A:RunMenuMain({ kind = "transfer", label = "Deposit" }) end }
+        end
+        local info = t.bag and C_Container.GetContainerItemInfo(t.bag, t.slot)
+        if info and (info.stackCount or 0) > 1 and not info.isLocked then
+            rows[#rows + 1] = { id = "split", label = G("CONTEXT_ACTION_LABEL_SPLIT_ITEM_STACK", "Split Stack"), run = function() A:PromptSplit() end }
+        end
+        AddQuickRows(rows, item)
+        
+        
+        
+        if item.kind ~= "bank" then
+            if type(t.link) == "string" then
+                rows[#rows + 1] = { id = "link", label = "Link to chat", run = function() A:RunLink() end }
+            end
+            if t.bag and FS.CompareSlots(item) then
+                rows[#rows + 1] = { id = "compare", label = "Compare", run = function() A:RunCompare() end }
+            end
+            if t.bag then
+                rows[#rows + 1] = {
+                    id = "destroy", label = G("CONTEXT_ACTION_LABEL_DESTROY_ITEM", "Destroy"), color = "red",
+                    run = function() A:PromptDestroy() end,
+                }
+            end
+        end
+        return rows
+    end
     local action = A.MainAction(item)
     if action then
         rows[#rows + 1] = {
@@ -2113,6 +2440,10 @@ function A:MenuRows()
     if bind then
         rows[#rows + 1] = bind
     end
+    local disenchant = A.DisenchantRow(item, t)
+    if disenchant then
+        rows[#rows + 1] = disenchant
+    end
     local info = t.bag and C_Container.GetContainerItemInfo(t.bag, t.slot)
     if info and (info.stackCount or 0) > 1 and not info.isLocked then
         rows[#rows + 1] = {
@@ -2120,6 +2451,7 @@ function A:MenuRows()
             run = function() A:PromptSplit() end,
         }
     end
+    AddQuickRows(rows, item)
     if type(t.link) == "string" then
         rows[#rows + 1] = { id = "link", label = "Link to chat", run = function() A:RunLink() end }
     end
@@ -2510,10 +2842,18 @@ end
 
 
 
-function A:PickerRows(n)
+
+
+function A:PickerRows(n, bank)
     local rows = {}
-    for _, item in ipairs(A.LooseBags()) do
-        local ok, why = FS.CanPlaceBag(item, n)
+    local B = FS.Bank
+    for _, item in ipairs(A.LooseBags(bank and B:Containers(bank.bankType) or nil)) do
+        local ok, why
+        if bank then
+            ok, why = B:CanPlaceBag(item, bank)
+        else
+            ok, why = FS.CanPlaceBag(item, n)
+        end
         local size = A.LooseBagSize(item)
         local label = item.name or "Bag"
         if size then
@@ -2522,10 +2862,25 @@ function A:PickerRows(n)
         label = label .. ", " .. A.BagTypeName(A.ItemFamily(item.itemID))
         rows[#rows + 1] = {
             id = "bag", label = label, enabled = ok, reason = why, icon = item.iconFileID,
-            legend = "Equip bag", bagItem = item, run = function() A:RunPickerPlace(item, n) end,
+            legend = bank and "Place bag" or "Equip bag", bagItem = item,
+            run = function()
+                if bank then
+                    A:RunBankPickerPlace(item, bank)
+                else
+                    A:RunPickerPlace(item, n)
+                end
+            end,
         }
     end
-    if (BagInfo(n)) > 0 then
+    if bank then
+        if bank.state == "bag" then
+            local ok, why = B:CanRemoveBag(bank)
+            rows[#rows + 1] = {
+                id = "remove", label = "Remove", enabled = ok, reason = why,
+                run = function() A:RunBankPickerRemove(bank) end,
+            }
+        end
+    elseif (BagInfo(n)) > 0 then
         local ok, why = FS.CanRemoveBag(n)
         rows[#rows + 1] = {
             id = "remove", label = "Remove", enabled = ok, reason = why,
@@ -2535,17 +2890,49 @@ function A:PickerRows(n)
     return rows
 end
 
-function A:PickerSpec(n)
-    local rows = self:PickerRows(n)
+function A:PickerSpec(n, bank)
+    
+    
+    if bank then
+        bank = FS.Bank:SlotInfo(bank.bankType, bank.n)
+    end
+    local rows = self:PickerRows(n, bank)
     local text
     if #rows == 0 then
-        text = "No bags in your bags to put here."
+        text = bank and "No bags in your bags or the bank to put here." or "No bags in your bags to put here."
         rows[1] = { id = "back", label = G("FRAME_ACTION_BACK", "Back"), run = function() A:ClosePanel() end }
     end
     return {
-        id = "bagpicker", title = "Bag slot " .. n, text = text, rows = rows,
+        id = "bagpicker", title = (bank and "Bank bag slot " or "Bag slot ") .. n, text = text, rows = rows,
         onBack = function() A:ClosePanel() end,
     }
+end
+
+
+function A:OpenBankBagPicker(slot)
+    if Combat() then
+        FS:Message("You can't change bank bags in combat", "bag")
+        return true
+    end
+    local busy = A.Busy()
+    if busy then
+        FS:Message(busy, "bag")
+        return true
+    end
+    self.menu = nil
+    self.picker = { n = slot.n, bank = slot }
+    self:ShowPanel(self:PickerSpec(slot.n, slot))
+    return true
+end
+
+function A:RunBankPickerPlace(item, slot)
+    self:ClosePanel()
+    FS.Bank:PlaceBag(item, slot)
+end
+
+function A:RunBankPickerRemove(slot)
+    self:ClosePanel()
+    FS.Bank:RemoveBag(slot)
 end
 
 
@@ -2665,6 +3052,18 @@ function A:RunCompare()
 end
 
 
+
+local function PadLabel(key, text)
+    local hints = ThugUI.PadHints
+    local ok, glyph = pcall(function() return hints.Glyph(key) end)
+    if ok and type(glyph) == "string" and glyph ~= "" then
+        return glyph .. " " .. text
+    end
+    return text
+end
+A.PadLabel = PadLabel
+
+
 function A:PromptSplit()
     local info = self:Recheck()
     if not info or info == true then
@@ -2680,6 +3079,7 @@ function A:PromptSplit()
     local function Label()
         return "<  " .. amount .. " / " .. max .. "  >"
     end
+    local bank = FS:BankActive()
     amountRow = {
         id = "amount", label = Label(),
         onSide = function(delta)
@@ -2688,22 +3088,30 @@ function A:PromptSplit()
             amountRow.amount = amount
             FS:Refocus()
         end,
-        run = function() A:RunSplit(amountRow.amount or amount, max) end,
+        run = function() A:RunSplit(amountRow.amount or amount, false) end,
     }
     amountRow.amount = amount
+    local rows = { amountRow }
+    if bank then
+        rows[#rows + 1] = { id = "keep", label = PadLabel("PAD1", "Keep on this side"), run = function() A:RunSplit(amountRow.amount or amount, false) end }
+        rows[#rows + 1] = { id = "send", label = PadLabel("PAD3", "Send across"), run = function() A:RunSplit(amountRow.amount or amount, true) end }
+    end
+    rows[#rows + 1] = { id = "cancel", label = CANCEL or "Cancel", run = function() A:BackToMenu() end }
     self:ShowPanel({
         id = "split", title = t.name, text = "Split stack: choose how many to take",
-        rows = { amountRow, { id = "cancel", label = CANCEL or "Cancel", run = function() A:BackToMenu() end } },
+        rows = rows,
         row = 1, onBack = function() A:BackToMenu() end,
     })
 end
 
-function A:RunSplit(amount)
+function A:RunSplit(amount, sendAcross)
+    sendAcross = sendAcross == true
     local info = self:Recheck()
     if not info or info == true then
         return
     end
     local t = self.menu.target
+    local sourceItem = self.menu.item
     local busy = A.Busy()
     if info.isLocked or busy then
         self:ClosePanel()
@@ -2715,6 +3123,38 @@ function A:RunSplit(amount)
         self:ClosePanel()
         return
     end
+    local bag, slot
+    if FS:BankActive() and sourceItem.kind == "bank" then
+        if sendAcross then
+            bag, slot = A.FreeSlot(nil, sourceItem)
+        else
+            local _, bankBag, bankSlot = FS.Bank:FreeSlot(sourceItem.bankType, sourceItem)
+            bag, slot = bankBag, bankSlot
+        end
+    elseif FS:BankActive() and sendAcross then
+        local _, bankBag, bankSlot = FS.Bank:FreeSlot(FS.Bank:ViewedType(), sourceItem)
+        bag, slot = bankBag, bankSlot
+    else
+        bag, slot = A.FreeSlot(nil, sourceItem)
+    end
+    if not bag then
+        self:ClosePanel()
+        ClearCursorSafe()
+        FS:Message(sendAcross and "No room on the other side" or MSG_NO_SLOT, "bag")
+        return
+    end
+    
+    
+    if C_Container.GetContainerItemInfo(bag, slot) then
+        self:ClosePanel()
+        ClearCursorSafe()
+        FS:Message("That destination changed", "bag")
+        return
+    end
+    local quickMove = FS.QuickAccess:BeforeMove("Split", {
+        bag = t.bag, slot = t.slot, itemID = sourceItem.itemID,
+        kind = sourceItem.kind, bankType = sourceItem.bankType,
+    })
     local ok, err = pcall(C_Container.SplitContainerItem, t.bag, t.slot, amount)
     self:ClosePanel()
     if not ok or (_G.CursorHasItem and not Cursor()) then
@@ -2723,17 +3163,19 @@ function A:RunSplit(amount)
         FS:Message(MSG_REFUSED, "bag")
         return
     end
-    local bag, slot = A.FreeSlot()
-    if not bag then
+    if C_Container.GetContainerItemInfo(bag, slot) then
         ClearCursorSafe()
-        FS:Message(MSG_NO_SLOT, "bag")
+        FS:Message("That destination changed", "bag")
         return
     end
     local okPut, errPut = pcall(C_Container.PickupContainerItem, bag, slot)
-    if not okPut then
+    if not okPut or (_G.CursorHasItem and Cursor()) then
         Log("split placement blocked: %s", tostring(errPut))
         ClearCursorSafe()
         FS:Message(MSG_REFUSED, "bag")
+    else
+        FS.QuickAccess:AfterSplitSoon(quickMove,
+            { bag = bag, slot = slot, itemID = sourceItem.itemID })
     end
 end
 
@@ -2793,7 +3235,7 @@ function A:Validate()
     
     local p = self.panel
     if self.picker and p and p.id == "bagpicker" then
-        local spec = self:PickerSpec(self.picker.n)
+        local spec = self:PickerSpec(self.picker.n, self.picker.bank)
         p.rows, p.text = spec.rows, spec.text
         p.row = math.max(1, math.min(p.row, #p.rows))
         return
@@ -2871,7 +3313,20 @@ function FS.Legend()
         return out
     end
     if type(item) == "table" and item.kind ~= "stat" and item.kind ~= "upkeep" then
-        Add("PAD1", G("ACTION_LABEL_SELECT", "Select"))
+        if item.kind == "bankbag" then
+            local label, muted = FS.Bank:ActionLabel(item)
+            Add("PAD1", label, muted)
+        elseif item.kind == "vendor" then
+            Add("PAD1", "Buy")
+        elseif item.kind == "buyback" then
+            Add("PAD1", "Buy back")
+        elseif item.kind == "vendorrepair" then
+            Add("PAD1", "Repair")
+        elseif item.kind == "vendorjunk" then
+            Add("PAD1", "Sell all junk")
+        else
+            Add("PAD1", G("ACTION_LABEL_SELECT", "Select"))
+        end
         local action = A.MainAction(item)
         if action then
             Add("PAD3", LockedLabel(action), action.refusal and true or false)

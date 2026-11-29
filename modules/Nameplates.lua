@@ -740,6 +740,726 @@ end
 
 
 
+
+
+NP.trackingHolders = setmetatable({}, { __mode = "k" })
+NP.trackingTokens = setmetatable({}, { __mode = "k" })
+NP.trackingLogs = {}
+NP.trackingLeaderToken = nil
+NP.edgeArrowRows = setmetatable({}, { __mode = "k" })
+NP.edgeArrowPool = {}
+NP.edgeArrowDriver = nil
+
+NP.TRACKING_STRATA = "MEDIUM"
+NP.TRACKING_LEVEL = 500
+
+local RAID_SYMBOLS = { "star", "circle", "diamond", "triangle", "moon", "square", "cross", "skull" }
+local RAID_SYMBOL_INDEX = {}
+for i, symbol in ipairs(RAID_SYMBOLS) do
+    RAID_SYMBOL_INDEX[symbol] = i
+end
+
+local function TrackingCfg()
+    local cfg = ThugUIDB and ThugUIDB.Nameplates or {}
+    return cfg.tracking or {}
+end
+
+function NP:TrackingLogOnce(reason, detail)
+    local key = tostring(reason) .. ":" .. tostring(self.inCombat and "combat" or "rest")
+    if self.trackingLogs[key] then
+        return
+    end
+    self.trackingLogs[key] = true
+    if ThugUI.Diagnostics then
+        ThugUI.Diagnostics:Log("NAMEPLATES", "tracking %s: %s", tostring(reason), tostring(detail or "unknown"))
+    end
+end
+
+local function PublicTrackingRead(call, reason, ...)
+    local ok, a, b, c = pcall(call, ...)
+    if not ok then
+        NP:TrackingLogOnce(reason, a)
+        return nil
+    end
+    if issecretvalue(a) or issecretvalue(b) or issecretvalue(c) then
+        NP:TrackingLogOnce(reason, "secret value")
+        return nil
+    end
+    return a, b, c
+end
+
+function NP:NormalizeTrackingName(name, realm)
+    if issecretvalue(name) or issecretvalue(realm) then
+        return nil
+    end
+    if name == nil then
+        return nil
+    end
+    if type(name) ~= "string" then
+        return nil
+    end
+    if realm == nil or realm == "" then
+        realm = PublicTrackingRead(GetNormalizedRealmName, "realm")
+    end
+    if realm == nil or realm == "" or type(realm) ~= "string" then
+        return nil
+    end
+    return name .. "-" .. realm
+end
+
+function NP:ReadTrackingName(unit)
+    local name, realm = PublicTrackingRead(UnitName, "unit name", unit)
+    if name == nil then
+        return nil
+    end
+    local folded = self:NormalizeTrackingName(name, realm)
+    if not folded then
+        self:TrackingLogOnce("unit name", "missing name or realm")
+    end
+    return folded
+end
+
+function NP:FindTrackingGroupToken(name)
+    if not name then
+        return nil
+    end
+    local count = PublicTrackingRead(GetNumGroupMembers, "group count") or 0
+    local inRaid = PublicTrackingRead(IsInRaid, "raid state")
+    local last = inRaid and count or math.max(0, count - 1)
+    for i = 1, last do
+        local token = (inRaid and "raid" or "party") .. i
+        local candidate = self:ReadTrackingName(token)
+        if candidate and candidate == name then
+            return token
+        end
+    end
+    return nil
+end
+
+function NP:UpdateTrackingLeader()
+    self.trackingLeaderToken = nil
+    local count = PublicTrackingRead(GetNumGroupMembers, "group count") or 0
+    local inRaid = PublicTrackingRead(IsInRaid, "raid state")
+    local last = inRaid and count or math.max(0, count - 1)
+    for i = 1, last do
+        local token = (inRaid and "raid" or "party") .. i
+        local leader = PublicTrackingRead(UnitIsGroupLeader, "group leader", token)
+        if leader == true then
+            local player = PublicTrackingRead(UnitIsUnit, "group player", token, "player")
+            if player ~= true then
+                self.trackingLeaderToken = token
+                return
+            end
+        end
+    end
+end
+
+local function RemoveRecentPlayer(recent, name)
+    for i = #recent, 1, -1 do
+        if recent[i].name == name then
+            table.remove(recent, i)
+        end
+    end
+end
+
+function NP:UpdateRecentPlayers()
+    ThugUI_Character = ThugUI_Character or {}
+    local recent = ThugUI_Character.recentPlayers or {}
+    ThugUI_Character.recentPlayers = recent
+    local count = PublicTrackingRead(GetNumGroupMembers, "recent group count") or 0
+    local inRaid = PublicTrackingRead(IsInRaid, "recent raid state")
+    local last = inRaid and count or math.max(0, count - 1)
+    for i = 1, last do
+        local token = (inRaid and "raid" or "party") .. i
+        local isPlayer = PublicTrackingRead(UnitIsUnit, "recent player", token, "player")
+        if isPlayer ~= true then
+            local name = self:ReadTrackingName(token)
+            if name then
+                local _, class = PublicTrackingRead(UnitClass, "recent class", token)
+                RemoveRecentPlayer(recent, name)
+                table.insert(recent, 1, {
+                    name = name,
+                    class = class,
+                    seen = time and time() or 0,
+                })
+            end
+        end
+    end
+    while #recent > 20 do
+        table.remove(recent)
+    end
+end
+
+local function TrackingDisplayName(name)
+    if issecretvalue(name) or type(name) ~= "string" then
+        return ""
+    end
+    local shortName, realm = name:match("^(.-)%-(.+)$")
+    local playerRealm = PublicTrackingRead(GetNormalizedRealmName, "realm")
+    if shortName and realm and playerRealm and realm == playerRealm then
+        return shortName
+    end
+    return name
+end
+
+local function RecentAllyField(data, field)
+    if issecretvalue(data) then
+        NP:TrackingLogOnce("recent allies field", "secret character data")
+        return nil
+    end
+    return PublicTrackingRead(function(value, key)
+        return value[key]
+    end, "recent allies field", data, field)
+end
+
+function NP:BlizzardRecentPlayers()
+    local api = C_RecentAllies
+    if type(api) ~= "table" or type(api.IsSystemEnabled) ~= "function"
+        or type(api.IsRecentAllyDataReady) ~= "function" or type(api.GetRecentAllies) ~= "function" then
+        return {}
+    end
+
+    local enabled = PublicTrackingRead(api.IsSystemEnabled, "recent allies enabled")
+    local ready = PublicTrackingRead(api.IsRecentAllyDataReady, "recent allies ready")
+    if enabled ~= true or ready ~= true then
+        return {}
+    end
+
+    local allies = PublicTrackingRead(api.GetRecentAllies, "recent allies list")
+    if type(allies) ~= "table" then
+        return {}
+    end
+
+    local players = {}
+    for _, entry in ipairs(allies) do
+        local data
+        if issecretvalue(entry) then
+            self:TrackingLogOnce("recent allies field", "secret entry")
+        else
+            data = RecentAllyField(entry, "characterData")
+        end
+        if type(data) == "table" then
+            if not self.trackingRecentFieldsLogged then
+                local keys = {}
+                local ok = pcall(function()
+                    for key in pairs(data) do
+                        if type(key) == "string" then
+                            table.insert(keys, key)
+                        end
+                    end
+                end)
+                if ok then
+                    table.sort(keys)
+                    self.trackingRecentFieldsLogged = true
+                    if ThugUI.Diagnostics then
+                        ThugUI.Diagnostics:Log("NAMEPLATES", "recent allies fields: %s", table.concat(keys, ", "))
+                    end
+                end
+            end
+
+            local fullName = RecentAllyField(data, "fullName")
+            local name = RecentAllyField(data, "name")
+            local realm = RecentAllyField(data, "realmName")
+            local classID = RecentAllyField(data, "classID")
+            local folded
+            if type(fullName) == "string" and fullName:find("%-") then
+                folded = fullName
+            else
+                folded = self:NormalizeTrackingName(name or fullName, realm)
+            end
+            if folded then
+                table.insert(players, { name = folded, class = classID })
+            end
+        end
+    end
+    return players
+end
+
+function NP:GetTrackingOptions()
+    local options, seen = {}, {}
+    local function Add(name, class)
+        if name and not seen[name] then
+            seen[name] = true
+            table.insert(options, {
+                value = name,
+                text = TrackingDisplayName(name),
+                class = class,
+            })
+        end
+    end
+    local count = PublicTrackingRead(GetNumGroupMembers, "options group count") or 0
+    local inRaid = PublicTrackingRead(IsInRaid, "options raid state")
+    local last = inRaid and count or math.max(0, count - 1)
+    for i = 1, last do
+        local token = (inRaid and "raid" or "party") .. i
+        local isPlayer = PublicTrackingRead(UnitIsUnit, "options player", token, "player")
+        if isPlayer ~= true then
+            local name = self:ReadTrackingName(token)
+            local _, class = PublicTrackingRead(UnitClass, "options class", token)
+            Add(name, class)
+        end
+    end
+    local recent = ThugUI_Character and ThugUI_Character.recentPlayers or {}
+    for _, entry in ipairs(recent) do
+        Add(entry.name, entry.class)
+    end
+    for _, entry in ipairs(self:BlizzardRecentPlayers()) do
+        Add(entry.name, entry.class)
+    end
+    return options
+end
+
+
+
+
+local function TrackingBadge(parent)
+    local badge = CreateFrame("Frame", nil, parent)
+    local ring = badge:CreateTexture(nil, "OVERLAY")
+    ring:SetAllPoints(badge)
+    ring:SetTexture("Interface\\Buttons\\WHITE8X8")
+    local mask = badge:CreateMaskTexture()
+    mask:SetTexture("Interface\\Masks\\CircleMaskScalable", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    mask:SetAllPoints(badge)
+    ring:AddMaskTexture(mask)
+    local symbol = badge:CreateTexture(nil, "OVERLAY", nil, 1)
+    local symbolMask = badge:CreateMaskTexture()
+    symbolMask:SetTexture("Interface\\Masks\\CircleMaskScalable", "CLAMPTOBLACKADDITIVE", "CLAMPTOBLACKADDITIVE")
+    symbolMask:SetAllPoints(symbol)
+    return {
+        badge = badge,
+        ring = ring,
+        symbol = symbol,
+        mask = mask,
+        symbolMask = symbolMask,
+    }
+end
+
+local function ApplyTrackingBadge(state, size, row, unit)
+    local color = row.color or { 1, 1, 1 }
+    state.badge:SetSize(size + 4, size + 4)
+    state.symbol:ClearAllPoints()
+    state.symbol:SetPoint("CENTER", state.badge, "CENTER")
+    state.symbol:SetSize(size, size)
+    state.ring:SetVertexColor(color[1] or 1, color[2] or 1, color[3] or 1, 1)
+    local symbol = row.symbol or "none"
+    if symbol == "class" then
+        local _, class = PublicTrackingRead(UnitClass, "badge class", unit)
+        local coords = class and CLASS_ICON_TCOORDS and CLASS_ICON_TCOORDS[class]
+        if coords then
+            state.symbol:SetTexture("Interface\\TargetingFrame\\UI-Classes-Circles")
+            state.symbol:SetTexCoord(coords[1], coords[2], coords[3], coords[4])
+            state.symbol:SetVertexColor(1, 1, 1, 1)
+            if not state.symbolMasked then
+                state.symbol:AddMaskTexture(state.symbolMask)
+                state.symbolMasked = true
+            end
+            state.symbol:Show()
+        else
+            state.symbol:Hide()
+        end
+    elseif RAID_SYMBOL_INDEX[symbol] then
+        if state.symbolMasked then
+            state.symbol:RemoveMaskTexture(state.symbolMask)
+            state.symbolMasked = false
+        end
+        state.symbol:SetTexture("Interface\\TargetingFrame\\UI-RaidTargetingIcon_" .. RAID_SYMBOL_INDEX[symbol])
+        state.symbol:SetTexCoord(0, 1, 0, 1)
+        state.symbol:SetVertexColor(1, 1, 1, 1)
+        state.symbol:Show()
+    else
+        state.symbol:Hide()
+    end
+end
+
+local function TrackingHolder(base)
+    local holder = NP.trackingHolders[base]
+    if holder then
+        return holder
+    end
+    holder = CreateFrame("Frame", nil, base)
+    holder:SetAllPoints(base)
+    holder:SetIgnoreParentAlpha(true)
+    
+    
+    
+    
+    
+    
+    holder:SetFrameStrata(NP.TRACKING_STRATA)
+    holder:SetFrameLevel(NP.TRACKING_LEVEL)
+    local state = TrackingBadge(holder)
+    state.holder = holder
+    NP.trackingHolders[base] = state
+    return NP.trackingHolders[base]
+end
+
+function NP:TrackingMatch(unit)
+    local cfg = TrackingCfg()
+    if cfg.enabled == false then
+        return nil
+    end
+    local focus, leader, pet = cfg.focus or {}, cfg.leader or {}, cfg.pet or {}
+    if focus.on then
+        local match = PublicTrackingRead(UnitIsUnit, "focus", unit, "focus")
+        if match == true then
+            return focus
+        end
+    end
+    for _, row in ipairs(cfg.chars or {}) do
+        if row.on then
+            local groupToken = self:FindTrackingGroupToken(row.name)
+            local matches = groupToken and PublicTrackingRead(UnitIsUnit, "character token", unit, groupToken)
+            if matches == true or (not groupToken and self:ReadTrackingName(unit) == row.name) then
+                return row
+            end
+        end
+    end
+    if leader.on and self.trackingLeaderToken then
+        local match = PublicTrackingRead(UnitIsUnit, "leader", unit, self.trackingLeaderToken)
+        if match == true then
+            return leader
+        end
+    end
+    if pet.on then
+        local match = PublicTrackingRead(UnitIsUnit, "pet", unit, "pet")
+        if match == true then
+            return pet
+        end
+    end
+    return nil
+end
+
+function NP:UpdateTrackingPlate(base, unit)
+    if not base or base:IsForbidden() then
+        return
+    end
+    local uf = base.UnitFrame
+    if type(uf) ~= "table" or uf:IsForbidden() then
+        return
+    end
+    local state = self.trackingHolders[base]
+    local row = self:TrackingMatch(unit)
+    if not row then
+        if state then
+            state.row = nil
+            state.holder:Hide()
+        end
+        return
+    end
+    state = TrackingHolder(base)
+    local cfg = TrackingCfg()
+    local size = cfg.size or 18
+    state.badge:ClearAllPoints()
+    state.badge:SetPoint("BOTTOM", type(uf.name) == "table" and uf.name or uf, "TOP", 0, cfg.offsetY or 4)
+    ApplyTrackingBadge(state, size, row, unit)
+    state.row = row
+    state.holder:Show()
+end
+
+
+
+
+function NP.EdgeRelative(pWest, pNorth, uWest, uNorth, facing)
+    local dW, dN = uWest - pWest, uNorth - pNorth
+    local c, s = math.cos(facing), math.sin(facing)
+    return dN * c + dW * s, dW * c - dN * s
+end
+
+function NP.EdgePoint(ahead, left, halfW, halfH, margin)
+    local screenX, screenY = -left, ahead
+    if screenX == 0 and screenY == 0 then
+        return nil
+    end
+    local insetW, insetH = math.max(0, halfW - margin), math.max(0, halfH - margin)
+    if insetW == 0 or insetH == 0 then
+        return nil
+    end
+    local scaleX = screenX == 0 and math.huge or insetW / math.abs(screenX)
+    local scaleY = screenY == 0 and math.huge or insetH / math.abs(screenY)
+    local scale = math.min(scaleX, scaleY)
+    local length = math.sqrt(screenX * screenX + screenY * screenY)
+    return screenX * scale, screenY * scale, screenX / length, screenY / length
+end
+
+
+
+function NP.EdgeRotation(dx, dy)
+    if type(Vector2D_CalculateAngleBetween) ~= "function" then
+        return nil
+    end
+    local ok, angle = pcall(Vector2D_CalculateAngleBetween, dx, dy, 0, 1)
+    if not ok or type(angle) ~= "number" then
+        return nil
+    end
+    return -angle
+end
+
+local EDGE_POINTER_ATLAS = "Navigation-Tracked-Arrow"
+
+local function EdgePointer(state)
+    if state.pointerChecked then
+        return state.pointerAvailable
+    end
+    state.pointerChecked = true
+    local info
+    if type(C_Texture) == "table" and type(C_Texture.GetAtlasInfo) == "function" then
+        local ok, result = pcall(C_Texture.GetAtlasInfo, EDGE_POINTER_ATLAS)
+        if ok then info = result else NP:TrackingLogOnce("edge pointer atlas", result) end
+    end
+    if info then
+        local applied = state.pointer:SetAtlas(EDGE_POINTER_ATLAS, true)
+        state.pointerAvailable = applied ~= false
+    end
+    if not state.pointerAvailable then
+        NP:TrackingLogOnce("edge pointer atlas", EDGE_POINTER_ATLAS .. " unavailable")
+    end
+    return state.pointerAvailable
+end
+
+local function NewEdgeArrow()
+    local holder = CreateFrame("Frame", nil, UIParent)
+    holder:SetFrameStrata(NP.TRACKING_STRATA)
+    holder:SetFrameLevel(NP.TRACKING_LEVEL)
+    local state = TrackingBadge(holder)
+    state.holder = holder
+    local pointer = holder:CreateTexture(nil, "OVERLAY", nil, 2)
+    pointer:SetSize(12, 12)
+    state.pointer = pointer
+    local distance = holder:CreateFontString(nil, "OVERLAY")
+    distance:SetFont("Fonts\\FRIZQT__.TTF", 10, "OUTLINE")
+    distance:SetPoint("TOP", state.badge, "BOTTOM", 0, -2)
+    state.distance = distance
+    EdgePointer(state)
+    holder:Hide()
+    return state
+end
+
+function NP:ReleaseEdgeArrow(row)
+    local state = self.edgeArrowRows[row]
+    if not state then return end
+    self.edgeArrowRows[row] = nil
+    state.row = nil
+    state.holder:Hide()
+    table.insert(self.edgeArrowPool, state)
+end
+
+local function EdgeArrowFor(row)
+    local state = NP.edgeArrowRows[row]
+    if state then return state end
+    state = table.remove(NP.edgeArrowPool) or NewEdgeArrow()
+    state.row = row
+    NP.edgeArrowRows[row] = state
+    return state
+end
+
+local function EdgePosition(unit, reason)
+    local ok, west, north, height, instance = pcall(UnitPosition, unit)
+    if not ok then
+        NP:TrackingLogOnce(reason, west)
+        return nil
+    end
+    if (issecretvalue and (issecretvalue(west) or issecretvalue(north) or issecretvalue(height) or issecretvalue(instance))) then
+        NP:TrackingLogOnce(reason, "secret value")
+        return nil
+    end
+    if type(west) ~= "number" or type(north) ~= "number" or type(height) ~= "number" or type(instance) ~= "number" then
+        NP:TrackingLogOnce(reason, "missing position")
+        return nil
+    end
+    return west, north, height, instance
+end
+
+local function EdgeFacing()
+    local ok, facing = pcall(GetPlayerFacing)
+    if not ok then
+        NP:TrackingLogOnce("edge facing", facing)
+        return nil
+    end
+    if issecretvalue and issecretvalue(facing) then
+        NP:TrackingLogOnce("edge facing", "secret value")
+        return nil
+    end
+    if type(facing) ~= "number" then
+        NP:TrackingLogOnce("edge facing", "missing facing")
+        return nil
+    end
+    return facing
+end
+
+function NP:TrackingPlateShowsRow(row)
+    for _, state in pairs(self.trackingHolders) do
+        if state.row == row and state.holder:IsShown() then
+            return true
+        end
+    end
+    return false
+end
+
+local function IsEdgeGroup()
+    if type(IsInGroup) ~= "function" then return false end
+    local inGroup = PublicTrackingRead(IsInGroup, "edge group")
+    return inGroup == true
+end
+
+function NP:HasTrackingEdges()
+    local cfg = TrackingCfg()
+    if cfg.enabled == false or not IsEdgeGroup() then return false end
+    if cfg.leader and cfg.leader.on and cfg.leader.edge ~= false then return true end
+    for _, row in ipairs(cfg.chars or {}) do
+        if row.on and row.edge ~= false then return true end
+    end
+    return false
+end
+
+function NP:UpdateTrackingEdges()
+    local active = {}
+    local cfg = TrackingCfg()
+    if cfg.enabled == false or not IsEdgeGroup() then
+        for row in pairs(self.edgeArrowRows) do self:ReleaseEdgeArrow(row) end
+        return
+    end
+    local playerWest, playerNorth, _, playerInstance = EdgePosition("player", "edge player position")
+    local facing = EdgeFacing()
+    local screenW = UIParent and UIParent:GetWidth()
+    local screenH = UIParent and UIParent:GetHeight()
+    if (issecretvalue and (issecretvalue(screenW) or issecretvalue(screenH)))
+        or type(screenW) ~= "number" or type(screenH) ~= "number" then
+        self:TrackingLogOnce("edge screen", "missing screen size")
+        return
+    end
+    local function Update(row, unit)
+        active[row] = true
+        local state = EdgeArrowFor(row)
+        if not playerWest or not facing or self:TrackingPlateShowsRow(row) then
+            state.holder:Hide()
+            return
+        end
+        local west, north, _, instance = EdgePosition(unit, "edge unit position " .. unit)
+        if not west or instance ~= playerInstance then
+            if west and instance ~= playerInstance then self:TrackingLogOnce("edge instance " .. unit, "different instance") end
+            state.holder:Hide()
+            return
+        end
+        local ahead, left = self.EdgeRelative(playerWest, playerNorth, west, north, facing)
+        local x, y, dx, dy = self.EdgePoint(ahead, left, screenW / 2, screenH / 2, (cfg.edgeSize or 24) / 2 + 8)
+        if not x then
+            state.holder:Hide()
+            return
+        end
+        local size = cfg.edgeSize or 24
+        ApplyTrackingBadge(state, size, row, unit)
+        state.badge:ClearAllPoints()
+        state.badge:SetPoint("CENTER", state.holder, "CENTER")
+        state.holder:ClearAllPoints()
+        state.holder:SetPoint("CENTER", UIParent, "CENTER", x, y)
+        state.holder:SetSize(size + 20, size + 28)
+        if EdgePointer(state) then
+            state.pointer:ClearAllPoints()
+            state.pointer:SetPoint("CENTER", state.badge, "CENTER", dx * (size / 2 + 5), dy * (size / 2 + 5))
+            
+            
+            
+            
+            
+            
+            
+            
+            local rotation = NP.EdgeRotation(dx, dy)
+            if rotation then
+                state.pointer:SetRotation(rotation)
+                state.pointer:Show()
+            else
+                NP:TrackingLogOnce("edge pointer", "Vector2D_CalculateAngleBetween missing")
+                state.pointer:Hide()
+            end
+        else
+            state.pointer:Hide()
+        end
+        state.distance:SetText(math.floor(math.sqrt((west - playerWest) ^ 2 + (north - playerNorth) ^ 2)))
+        state.holder:Show()
+    end
+    if cfg.leader and cfg.leader.on and cfg.leader.edge ~= false and self.trackingLeaderToken then
+        Update(cfg.leader, self.trackingLeaderToken)
+    end
+    for _, row in ipairs(cfg.chars or {}) do
+        if row.on and row.edge ~= false then
+            local unit = self:FindTrackingGroupToken(row.name)
+            if unit then Update(row, unit) end
+        end
+    end
+    for row in pairs(self.edgeArrowRows) do
+        if not active[row] then self:ReleaseEdgeArrow(row) end
+    end
+end
+
+function NP:RefreshTrackingEdges()
+    local enabled = self:HasTrackingEdges()
+    local driver = self.edgeArrowDriver
+    if driver then
+        if enabled then
+            if not driver:GetScript("OnUpdate") then
+                driver.elapsed = 0
+                driver:SetScript("OnUpdate", function(frame, elapsed)
+                    frame.elapsed = frame.elapsed + elapsed
+                    if frame.elapsed < 0.05 then return end
+                    frame.elapsed = 0
+                    local ok, err = pcall(NP.UpdateTrackingEdges, NP)
+                    if not ok then NP:TrackingLogOnce("edge update", err) end
+                end)
+            end
+        else
+            driver:SetScript("OnUpdate", nil)
+        end
+    end
+    local ok, err = pcall(self.UpdateTrackingEdges, self)
+    if not ok then self:TrackingLogOnce("edge refresh", err) end
+end
+
+function NP:RefreshTracking()
+    self:UpdateTrackingLeader()
+    local plates = C_NamePlate.GetNamePlates and C_NamePlate.GetNamePlates() or {}
+    for _, base in ipairs(plates or {}) do
+        local unit = self.trackingTokens[base] or base.namePlateUnitToken or (base.GetUnit and base:GetUnit())
+        if unit then
+            local ok, err = pcall(self.UpdateTrackingPlate, self, base, unit)
+            if not ok then
+                self:TrackingLogOnce("plate refresh", err)
+            end
+        elseif self.trackingHolders[base] then
+            self.trackingHolders[base].row = nil
+            self.trackingHolders[base].holder:Hide()
+        end
+    end
+    self:RefreshTrackingEdges()
+end
+
+function NP:SetTrackingValue(key, value)
+    ThugUIDB.Nameplates = ThugUIDB.Nameplates or {}
+    ThugUIDB.Nameplates.tracking = ThugUIDB.Nameplates.tracking or {}
+    ThugUIDB.Nameplates.tracking[key] = value
+    self:RefreshTracking()
+end
+
+function NP:TrackingFocusIsFriendlyNPC()
+    if not UnitExists or not UnitCanAttack or not UnitIsPlayer then
+        return false
+    end
+    local exists = PublicTrackingRead(UnitExists, "focus exists", "focus")
+    if exists ~= true then
+        return false
+    end
+    local attackable = PublicTrackingRead(UnitCanAttack, "focus attackable", "player", "focus")
+    if attackable == true then
+        return false
+    end
+    local player = PublicTrackingRead(UnitIsPlayer, "focus player", "focus")
+    return player == false
+end
+
+
+
+
+
 function NP:Initialize()
     
     
@@ -764,11 +1484,24 @@ function NP:Initialize()
     end
 
     
+    
+    NP.edgeArrowDriver = NP.edgeArrowDriver or CreateFrame("Frame")
+
+    
     local eventFrame = CreateFrame("Frame")
 
     eventFrame:SetScript("OnEvent", function(self, event, arg1)
         if event == "NAME_PLATE_UNIT_ADDED" then
             NP:ApplyToUnit(arg1)
+            local base = C_NamePlate.GetNamePlateForUnit(arg1)
+            if base and not base:IsForbidden() then
+                NP.trackingTokens[base] = arg1
+                local ok, err = pcall(NP.UpdateTrackingPlate, NP, base, arg1)
+                if not ok then
+                    NP:TrackingLogOnce("plate added", err)
+                end
+                NP:RefreshTrackingEdges()
+            end
         elseif event == "NAME_PLATE_UNIT_REMOVED" then
             local base = C_NamePlate.GetNamePlateForUnit(arg1)
             
@@ -804,6 +1537,12 @@ function NP:Initialize()
                 end
                 NP.targets[uf] = nil
             end
+            if base and NP.trackingHolders[base] then
+                NP.trackingHolders[base].holder:Hide()
+                NP.trackingHolders[base].row = nil
+                NP.trackingTokens[base] = nil
+            end
+            NP:RefreshTrackingEdges()
         elseif event == "PLAYER_REGEN_DISABLED" then
             NP.inCombat = true
             NP:SyncFriendlyCVar()
@@ -819,6 +1558,8 @@ function NP:Initialize()
             end
             NP:SyncFriendlyCVar()
             NP:ApplyAll()
+            NP:UpdateRecentPlayers()
+            NP:RefreshTracking()
         elseif event == "PLAYER_ENTERING_WORLD" then
             NP.inCombat = InCombatLockdown()
             
@@ -828,6 +1569,8 @@ function NP:Initialize()
             end
             NP:SyncFriendlyCVar()
             NP:ApplyAll()
+            NP:UpdateRecentPlayers()
+            NP:RefreshTracking()
         elseif event == "PLAYER_LEVEL_UP" then
             
             if type(arg1) == "number" then
@@ -837,6 +1580,17 @@ function NP:Initialize()
         elseif event == "PLAYER_TARGET_CHANGED" then
             
             NP:ApplyAll()
+        elseif event == "PLAYER_FOCUS_CHANGED" then
+            NP:RefreshTracking()
+        elseif event == "GROUP_ROSTER_UPDATE" then
+            NP:UpdateRecentPlayers()
+            NP:RefreshTracking()
+        elseif event == "PARTY_LEADER_CHANGED" then
+            NP:RefreshTracking()
+        elseif event == "UNIT_PET" then
+            if arg1 == "player" then
+                NP:RefreshTracking()
+            end
         elseif event == "UNIT_LEVEL" then
             
             if arg1 and arg1:match("^nameplate") then
@@ -882,6 +1636,14 @@ function NP:Initialize()
     ThugUI.SafeRegisterEvent(eventFrame, "UNIT_CLASSIFICATION_CHANGED")
     ThugUI.SafeRegisterEvent(eventFrame, "UNIT_HEALTH")
     ThugUI.SafeRegisterEvent(eventFrame, "UNIT_MAXHEALTH")
+    ThugUI.SafeRegisterEvent(eventFrame, "PLAYER_FOCUS_CHANGED")
+    ThugUI.SafeRegisterEvent(eventFrame, "GROUP_ROSTER_UPDATE")
+    ThugUI.SafeRegisterEvent(eventFrame, "PARTY_LEADER_CHANGED")
+    local unitPetRegistered, unitPetError = pcall(eventFrame.RegisterUnitEvent, eventFrame, "UNIT_PET", "player")
+    if not unitPetRegistered then
+        
+        NP:TrackingLogOnce("UNIT_PET registration", unitPetError)
+    end
     eventFrame:RegisterEvent("PLAYER_REGEN_DISABLED")
     eventFrame:RegisterEvent("PLAYER_REGEN_ENABLED")
     eventFrame:RegisterEvent("PLAYER_ENTERING_WORLD")
@@ -889,13 +1651,3 @@ function NP:Initialize()
 end
 
 ThugUI:RegisterModule("Nameplates", NP)
-
-
-
-
-
-
-
-
-
-

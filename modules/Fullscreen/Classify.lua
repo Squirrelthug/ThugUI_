@@ -109,7 +109,20 @@ end
 
 
 
+
+local POOR = (Enum and Enum.ItemQuality and Enum.ItemQuality.Poor) or 0
+
+
+
 function C.Place(info)
+    
+    
+    
+    
+    local quality = info.quality
+    if quality ~= nil and not (issecretvalue and issecretvalue(quality)) and quality == POOR then
+        return "junk"
+    end
     if info.equippable and info.equipLoc and info.equipLoc ~= ""
         and info.equipLoc ~= "INVTYPE_NON_EQUIP_IGNORE"
         and info.equipLoc ~= "INVTYPE_BAG"

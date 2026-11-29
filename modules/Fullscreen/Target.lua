@@ -158,6 +158,10 @@ end
 
 
 function T.Match(item)
+    if item and (item.kind == "bank" or item.kind == "vendor" or item.kind == "buyback"
+        or item.kind == "vendorrepair" or item.kind == "vendorjunk") then
+        return nil
+    end
     if not (T.active and T.SHOW_ELIGIBILITY) or type(item) ~= "table" or not item.itemID then
         return nil
     end
@@ -778,6 +782,15 @@ function T:NoteApply(how)
     if fresh then
         Log("apply (%s)", tostring(how))
     end
+end
+
+
+
+
+function T:NoteCast(bag, slot)
+    self.applyAt = Now()
+    self.applyTarget = { bag = bag, slot = slot }
+    Log("cast noted on bag=%s slot=%s", tostring(bag), tostring(slot))
 end
 
 
