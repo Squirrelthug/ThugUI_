@@ -91,6 +91,68 @@ function NP.GetCVarBool(name)
     return GetCVarBool(name) or false
 end
 
+
+
+
+
+
+
+
+
+NP.THREAT_CVAR = "nameplateThreatDisplay"
+NP.THREAT_BITS = {
+    { key = "Progressive", index = 1, label = "Threat glow (builds as threat rises)" },
+    { key = "Flash", index = 2, label = "Threat flash (when aggro changes)" },
+    { key = "HealthBarColor", index = 3, label = "Threat colour on health bars" },
+}
+
+local function ThreatIndex(bit)
+    local e = _G.Enum and _G.Enum.NamePlateThreatDisplay
+    local v = e and e[bit.key]
+    return type(v) == "number" and v or bit.index
+end
+NP.ThreatIndex = ThreatIndex
+
+function NP.GetThreatBit(bit)
+    if not (C_CVar and C_CVar.GetCVarBitfield) then return false end
+    local ok, on = pcall(C_CVar.GetCVarBitfield, NP.THREAT_CVAR, ThreatIndex(bit))
+    return ok and on == true
+end
+
+function NP:SetThreatBit(bit, on)
+    local ok, err = pcall(C_CVar.SetCVarBitfield, NP.THREAT_CVAR, ThreatIndex(bit), on and true or false)
+    if not ok and ThugUI.Diagnostics then
+        ThugUI.Diagnostics:Log("NAMEPLATES", "SetCVarBitfield(%q, %s) failed: %s",
+            NP.THREAT_CVAR, tostring(ThreatIndex(bit)), tostring(err))
+    end
+    return ok
+end
+
+
+
+
+
+
+
+
+function NP:ApplyThreatDefaultOnce()
+    local cfg = ThugUIDB and ThugUIDB.Nameplates
+    if type(cfg) ~= "table" or cfg.threatOnce or cfg.enabled == false then return false end
+    if InCombatLockdown() or not NP.HasCVar(NP.THREAT_CVAR) then return false end
+    local all = true
+    for _, bit in ipairs(NP.THREAT_BITS) do
+        if not NP.GetThreatBit(bit) then
+            all = self:SetThreatBit(bit, true) and all
+        end
+    end
+    if not all then return false end   
+    cfg.threatOnce = true
+    if ThugUI.Diagnostics then
+        ThugUI.Diagnostics:Log("NAMEPLATES", "threat display: ThugUI default applied (glow, flash, health bar colour on)")
+    end
+    return true
+end
+
 function NP:SetCVarSafe(name, value)
     local ok, err = pcall(SetCVar, name, tostring(value))
     if not ok then
@@ -1568,6 +1630,10 @@ function NP:Initialize()
                 NP.playerLevel = lv
             end
             NP:SyncFriendlyCVar()
+            local okThreat, errThreat = pcall(NP.ApplyThreatDefaultOnce, NP)
+            if not okThreat and ThugUI.Diagnostics then
+                ThugUI.Diagnostics:Log("NAMEPLATES", "threat default failed: %s", tostring(errThreat))
+            end
             NP:ApplyAll()
             NP:UpdateRecentPlayers()
             NP:RefreshTracking()

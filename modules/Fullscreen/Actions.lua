@@ -327,8 +327,19 @@ local MSG_NO_ROOM = "No free slot to put this bag in."
 
 
 
+
+
+
+
+
+
 local function BagSlots()
-    return _G.NUM_BAG_SLOTS or 4
+    return MaxBag()
+end
+
+
+local function ManagedSlot(n)
+    return type(n) == "number" and n >= 1 and n <= BagSlots()
 end
 
 local function ItemsText(count)
@@ -449,7 +460,7 @@ function FS.CanPlaceBag(bagItem, n)
     if n == 0 then
         return false, MSG_BACKPACK
     end
-    if type(n) ~= "number" or n < 1 or n > BagSlots() then
+    if not ManagedSlot(n) then
         return false, "That bag slot cannot be changed."
     end
     if not A.IsBag(bagItem) then
@@ -466,7 +477,7 @@ function FS.CanRemoveBag(n)
     if n == 0 then
         return false, MSG_BACKPACK
     end
-    if type(n) ~= "number" or n < 1 or n > BagSlots() then
+    if not ManagedSlot(n) then
         return false, "That bag slot cannot be changed."
     end
     local size, free = BagInfo(n)
@@ -1299,6 +1310,9 @@ function A.WatchGameError()
 end
 
 function A:PlaceBag(item, n)
+    
+    Log("bag equip: item %s class %s/%s -> slot %s of %s", tostring(item and item.itemID),
+        tostring(item and item.classID), tostring(item and item.subclassID), tostring(n), tostring(BagSlots()))
     local ok, why = FS.CanPlaceBag(item, n)
     if not ok then
         FS:Message(why, "bag")
@@ -2944,7 +2958,7 @@ function A:OpenBagPicker(slotItem)
         FS:Message(MSG_BACKPACK, "bag")
         return true
     end
-    if type(n) ~= "number" or n > BagSlots() then
+    if not ManagedSlot(n) then
         return false
     end
     if Combat() then

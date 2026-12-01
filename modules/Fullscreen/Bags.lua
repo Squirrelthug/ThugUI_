@@ -992,7 +992,8 @@ function B:DescribeSlot(item)
     }
     
     
-    if bag >= 1 and bag <= (_G.NUM_BAG_SLOTS or 4) then
+    
+    if bag >= 1 and bag <= (_G.NUM_TOTAL_EQUIPPED_BAG_SLOTS or _G.NUM_BAG_SLOTS or 4) then
         lines[#lines + 1] = { leftText = "A: choose a bag" }
     end
     return name, lines

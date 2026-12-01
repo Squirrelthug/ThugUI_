@@ -1,5 +1,18 @@
 # ThugUI
 
+## 3.0.4
+
+- New (Nameplates): Blizzard's Threat Display on the Nameplates page, as
+  three checkboxes: threat glow, threat flash and threat colour on health
+  bars. In a group, an enemy's bar warns as you near or take aggro (as a
+  tank, as you near or lose it). Blizzard shows nothing solo.
+- Changed (Nameplates): all three threat options are turned on once by this
+  update. Untick any of them and it stays off.
+- Changed (Full-screen inventory): bag slot 5 is a slot like the others.
+  Equipping a bag fills the first empty slot from 1 to 5, as the game does,
+  bag 5 has the bag picker and a Replace option, and when the game refuses
+  a bag there you see the game's own message.
+
 ## 3.0.3
 
 - New (Party frames): Diamond (D-pad order), in the Grid group. Circles or

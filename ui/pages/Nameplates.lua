@@ -133,6 +133,21 @@ function Page:Build(host, panel)
 
     
     
+    if NP.HasCVar(NP.THREAT_CVAR) then
+        panel:Note("Threat (Blizzard's): shown on enemy plates while you are in a group; "
+            .. "nothing is shown solo. Damage and healers see how close they are to pulling, tanks how "
+            .. "close they are to losing it.")
+        for _, bit in ipairs(NP.THREAT_BITS) do
+            panel:Checkbox{
+                label = bit.label .. " (CVar)",
+                get = function() return NP.GetThreatBit(bit) end,
+                set = function(v) NP:SetThreatBit(bit, v) end,
+            }
+        end
+    end
+
+    
+    
     
     panel:Section("Target")
 
